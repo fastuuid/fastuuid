@@ -108,16 +108,20 @@ jobs:
         run: |
           docker run \
             -v $(pwd)/target/wheels:/wheels \
+            -v $(pwd)/scripts:/scripts \
             --rm python:${{ matrix.python-version }}-alpine sh \
-              -c "pip install fastuuid --no-index --find-links /wheels && python -c 'import fastuuid'"
+              -c "pip install fastuuid --no-index --find-links /wheels && python /scripts/wheel_check.py"
       - name: Install built wheel and Test (Native)
         if: |
           !startsWith(matrix.conf.manylinux, 'musl') &&
           ( matrix.conf.target == 'x86_64' || matrix.conf.target == 'universal2' ||
-            ( matrix.conf.target == 'aarch64' && runner.os == 'Windows' ) )
+            ( matrix.conf.target == 'aarch64' && runner.os == 'Windows' ) ||
+            ( matrix.conf.target == 'i686' && runner.os == 'Windows' ) )
+        # Includes 32-bit Windows, the one place the test jobs do not reach, where Python hashes ints modulo 2**31 - 1
+        # rather than 2**61 - 1: the wheel's own check that it hashes as uuid.UUID does
         run: |
           python -m pip install fastuuid --no-index --find-links target/wheels --force-reinstall
-          python -c "import fastuuid; print('Package imported successfully')"
+          python scripts/wheel_check.py
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.conf.os }}-${{ matrix.conf.target-triple }}-${{ matrix.conf.target }}-${{ matrix.python-version }}

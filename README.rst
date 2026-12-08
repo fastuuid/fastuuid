@@ -4,77 +4,147 @@ fastuuid
 .. image:: https://github.com/fastuuid/fastuuid/actions/workflows/ci-cd.yml/badge.svg
     :target: https://github.com/fastuuid/fastuuid/actions/workflows/ci-cd.yml
 
-FastUUID is a library which provides CPython bindings to Rust's UUID library.
+fastuuid is a fast replacement for most of Python's ``uuid`` module, written in Rust on top of the
+`uuid <https://crates.io/crates/uuid>`_ crate. It makes and parses UUIDs of versions 1, 3, 4, 5 and 7, typically
+4-20 times faster than the standard library, and adds bulk functions for making many at once.
 
-The provided API is exactly as Python's builtin UUID class. The supported UUID versions are v1, v3, v4, v5, and v7.
+Its ``UUID`` class has the same constructor, properties and comparisons as ``uuid.UUID``, but it is a separate
+class, not a subclass: see `Differences from the uuid module`_ before swapping it in.
 
-It is supported on Python 3.11, 3.12, 3.13, 3.14 and 3.15, including the free-threaded builds of 3.14 and 3.15.
+Supported on CPython 3.11 to 3.15, including the free-threaded builds of 3.14 and 3.15.
 
-Why?
-----
-
-It is much faster than Python's pure-python implementation and it is stricter
-when parsing hexadecimal representation of UUIDs.
-
-If you need to generate a lot of random UUIDs we also provide the `uuid4_bulk()`
-function which releases the GIL for the entire duration of the generation.
-This allows other threads to run while the library generates UUIDs.
-
-Benchmarks
-----------
-
-===========  =========  =================  =======================  ===============================  ================  ====================  =================  ========  =========================================
-processor    machine    python compiler    python implementation    python implementation version    python version    python build          release            system    cpu
-===========  =========  =================  =======================  ===============================  ================  ====================  =================  ========  =========================================
-x86_64       x86_64     GCC 5.5.0          CPython                  3.7.2                            3.7.2             default               4.15.0-50-generic  Linux     Intel(R) Core(TM) i7-7700HQ CPU @ 2.80GHz
-===========  =========  =================  =======================  ===============================  ================  ====================  =================  ========  =========================================
-
-
-=======================================================  ======================  ======================  ======================  ======================  ======================  ======================  ==========  ==================  ======  ==========
-name                                                     min                     max                     mean                    stddev                  median                  iqr                     outliers    ops                 rounds  iterations
-=======================================================  ======================  ======================  ======================  ======================  ======================  ======================  ==========  ==================  ======  ==========
-tests/test_benchmarks.py::test_parse_bytes_fastuuid      8.770148269832134e-07   3.0054012313485146e-05  9.848993185755912e-07   6.654121944953314e-07   9.530049283057451e-07   2.6979250833392143e-08  515;8080    1015332.2082162144  149366  1
-tests/test_benchmarks.py::test_parse_bytes_uuid          9.00006853044033e-07    2.4181994376704097e-05  1.0102117337399724e-06  6.361040394445994e-07   9.739887900650501e-07   3.899913281202316e-08   1130;10702  989891.4916557473   198020  1
-tests/test_benchmarks.py::test_parse_bytes_le_fastuuid   9.00996383279562e-07    2.4662993382662535e-05  1.0116569599011118e-06  5.687526428398989e-07   9.840005077421665e-07   2.200249582529068e-08   703;9368    988477.3590622543   163052  1
-tests/test_benchmarks.py::test_parse_bytes_le_uuid       1.348991645500064e-06   3.5200006095692515e-05  1.5184524591452776e-06  9.295692916442362e-07   1.448992406949401e-06   3.897002898156643e-08   1620;12511  658565.2346092485   170271  1
-tests/test_benchmarks.py::test_parse_fields_fastuuid     9.819923434406519e-07   3.2625976018607616e-05  1.217285795660234e-06   1.0234898538816672e-06  1.087988493964076e-06   6.702612154185772e-08   3199;12487  821499.7690477591   143844  1
-tests/test_benchmarks.py::test_parse_fields_uuid         1.1137977708131076e-06  0.000147809402551502    1.2054474234359692e-06  5.093104655522965e-07   1.144595444202423e-06   6.060581654310231e-08   2304;5896   829567.4954861335   167983  5
-tests/test_benchmarks.py::test_parse_hex_fastuuid        9.870273061096668e-07   2.906599547713995e-05   1.11212962918218e-06    6.906885628642859e-07   1.0759977158159018e-06  3.0995579436421394e-08  577;8272    899175.7559191765   143288  1
-tests/test_benchmarks.py::test_parse_hex_uuid            1.3360113371163607e-06  2.6262016035616398e-05  1.4448148991822913e-06  7.064083638385458e-07   1.3989920262247324e-06  2.9016518965363503e-08  679;4802    692130.1826039868   82156   1
-tests/test_benchmarks.py::test_parse_int_uuid            5.448004230856896e-07   4.164349229540676e-06   6.099919819231937e-07   2.0401652680352933e-07  5.548994522541762e-07   4.430039552971725e-08   3607;3925   1639365.8107557097  87951   20
-tests/test_benchmarks.py::test_parse_int_fastuuid        8.950009942054749e-07   4.946498665958643e-05   1.0105578493921953e-06  6.873330198387691e-07   9.739887900650501e-07   2.1012965589761734e-08  529;12534   989552.4542226401   176088  1
-tests/test_benchmarks.py::test_fast_uuidv3               5.410998710431158e-07   3.5570512409321965e-06  5.971385425220447e-07   1.672736409563351e-07   5.526497261598707e-07   2.949964255094524e-08   4865;6332   1674653.248434526   83508   20
-tests/test_benchmarks.py::test_uuidv3                    3.6269775591790676e-06  4.193797940388322e-05   3.933511159797234e-06   1.4521217506191846e-06  3.782013664022088e-06   6.00120984017849e-08    548;4193    254225.79455743768  53582   1
-tests/test_benchmarks.py::test_fast_uuidv4               1.47343598655425e-07    2.069187758024782e-06   1.6777362874701377e-07  7.169360028617447e-08   1.5453133528353646e-07  8.188180800061673e-09   6101;11550  5960412.297619802   198413  32
-tests/test_benchmarks.py::test_uuidv4                    2.275977749377489e-06   5.939402035437524e-05   2.5699563458422217e-06  1.316784132061215e-06   2.38200300373137e-06    1.309963408857584e-07   2068;5815   389111.667837409    85610   1
-tests/test_benchmarks.py::test_fast_uuidv4_bulk_threads  0.0009843519947025925   0.007268004992511123    0.0014418828965801719   0.0007545185495019851   0.0012059269938617945   0.0003288870066171512   42;54       693.5375975204223   549     1
-tests/test_benchmarks.py::test_fast_uuidv4_threads       0.0030693279986735433   0.008087011985480785    0.004009611603774935    0.000715605913448762    0.0038650799833703786   0.0006588477554032579   53;19       249.40071478707026  273     1
-tests/test_benchmarks.py::test_uuidv4_threads            0.030999513022834435    0.06895541000994854     0.040025271589084616    0.009975862168373506    0.036475206492468715    0.008713199000339955    3;2         24.98421522947798   22      1
-tests/test_benchmarks.py::test_fast_uuidv5               5.316498572938144e-07   4.090600123163313e-06   5.890041556925782e-07   1.8620985914996815e-07  5.419497028924525e-07   2.9799412004649576e-08  3998;6415   1697780.8905680121  88921   20
-tests/test_benchmarks.py::test_uuidv5                    3.7190038710832596e-06  5.8079982409253716e-05  4.403547300216035e-06   2.439066121654033e-06   3.910012310370803e-06   2.169981598854065e-07   2283;4139   227089.64655629804  57383   1
-=======================================================  ======================  ======================  ======================  ======================  ======================  ======================  ==========  ==================  ======  ==========
-
-Run them yourself to verify.
-
-
-Contributing
-============
-
-We are running tests and build's for all target python versions for every PR.
-
-Development needs Rust and `uv <https://docs.astral.sh/uv/>`_. ``uv run`` builds the extension and installs the
-development tools:
+Install
+-------
 
 .. code-block:: bash
 
-    uv run pytest                          # tests; add --python 3.15 (or 3.15t) for another version
+    pip install fastuuid
+
+Wheels are published for Linux (x86-64, i686, aarch64 and armv7; glibc and musl 1.2+), macOS (Intel, Apple
+silicon and universal2) and Windows (x64, x86 and Arm64). Elsewhere pip builds from source, which needs Rust 1.89
+or newer.
+
+Usage
+-----
+
+.. code-block:: python
+
+    from fastuuid import UUID, uuid4, uuid7, uuid5
+
+    u = uuid4()
+    str(u)                          # '9b1c6e0a-...'
+    u.hex, u.int, u.bytes, u.version
+
+    UUID("12345678-1234-5678-1234-567812345678")
+    UUID(int=0x12345678123456781234567812345678)
+
+    uuid7()                         # time-ordered: sorts by creation time
+    uuid5(UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8"), b"example.org")  # name as bytes
+
+    # Many at once: generated without holding the GIL
+    from fastuuid import uuid4_bulk, uuid4_as_strings_bulk
+    uuid4_bulk(10_000)              # list of UUID
+    uuid4_as_strings_bulk(10_000)   # list of 32-character hex strings, no hyphens
+
+API
+---
+
+``UUID(hex=None, bytes=None, bytes_le=None, fields=None, int=None, version=None)``
+    As ``uuid.UUID``: exactly one of ``hex``, ``bytes``, ``bytes_le``, ``fields`` or ``int``. Properties ``hex``,
+    ``int``, ``bytes``, ``bytes_le``, ``urn``, ``fields``, ``time_low``, ``time_mid``, ``time_hi_version``,
+    ``clock_seq_hi_variant``, ``clock_seq_low``, ``time``, ``node``, ``variant`` and ``version``. Hashable,
+    orderable, copyable and picklable.
+
+``uuid1(node=None, clock_seq=None)``
+    Version 1: timestamp, clock sequence and node. Without ``node``, the node is ``uuid.getnode()``, normally this
+    machine's MAC address, so anyone who sees the UUID can identify the machine. Use ``uuid_v1mc()`` to avoid that.
+
+``uuid_v1mc()``
+    Version 1 with a random node (multicast bit set), like Postgres' ``uuid_generate_v1mc()``: time-based, without
+    exposing the MAC address.
+
+``uuid3(namespace, name)``, ``uuid5(namespace, name)``
+    Name-based versions 3 (MD5) and 5 (SHA-1). ``namespace`` is a ``fastuuid.UUID``; ``name`` is ``bytes``.
+
+``uuid4()``, ``uuid4_bulk(n)``, ``uuid4_as_strings_bulk(n)``
+    Random. The bulk functions return a list of ``n``, as ``UUID`` objects or as 32-character lowercase hex strings
+    without hyphens.
+
+``uuid7()``, ``uuid7_bulk(n)``, ``uuid7_as_strings_bulk(n)``
+    Unix-time ordered, as in RFC 9562. UUIDs from one process increase in creation order, across all threads.
+
+Differences from the uuid module
+--------------------------------
+
+- **Not a subclass of** ``uuid.UUID``. ``isinstance(u, uuid.UUID)`` is ``False``, and a ``fastuuid.UUID`` never
+  equals a ``uuid.UUID`` with the same value; ordering comparisons between them raise ``TypeError``. Libraries
+  that check for ``uuid.UUID``, such as Django's ``UUIDField`` and SQLAlchemy's ``Uuid``, reject it. Convert where
+  needed with ``uuid.UUID(int=u.int)``.
+- ``uuid3()`` and ``uuid5()`` take ``name`` as ``bytes``, not ``str``: encode first.
+- Hex strings must have hyphens in the standard places, if any: ``uuid.UUID`` drops hyphens wherever they are.
+  Upper-case ``URN:UUID:`` prefixes are accepted; ``urn:uuid:`` combined with braces is not.
+- ``uuid1()`` without ``clock_seq`` takes the clock sequence from a process-wide counter that starts at a random
+  value, rather than picking a random one per call.
+- Not provided: ``is_safe``, ``clock_seq``, ``getnode()``, ``uuid6()``, ``uuid8()``, and the ``NAMESPACE_*``,
+  ``NIL`` and ``MAX`` constants (use ``fastuuid.UUID(str(uuid.NAMESPACE_DNS))`` and so on).
+- ``hash(u)`` differs from the standard library's for the same value.
+
+Threads and free-threaded Python
+--------------------------------
+
+All functions are safe to call from many threads at once. On the free-threaded builds (``python3.14t``,
+``python3.15t``) fastuuid runs without the GIL, so calls on different threads run in parallel. The bulk
+functions release the GIL on the standard builds while they generate.
+
+Performance
+-----------
+
+Time per call, CPython 3.15.2 on Windows x86-64, standard library ``uuid`` against fastuuid 0.15.0:
+
+====================  ==========  ==========  ========
+Operation             uuid        fastuuid    Speed-up
+====================  ==========  ==========  ========
+``uuid4()``           597 ns      77 ns       7.7x
+``uuid7()``           1067 ns     120 ns      8.9x
+``uuid1()``           1627 ns     81 ns       20x
+``uuid5(ns, name)``   1550 ns     139 ns      11x
+``UUID(hex_string)``  700 ns      68 ns       10x
+``str(u)``            354 ns      82 ns       4.3x
+``u.bytes``           63 ns       29 ns       2.2x
+====================  ==========  ==========  ========
+
+The benchmark suite compares the two on your machine: ``uv run pytest tests/test_benchmarks.py`` (see below).
+
+Contributing
+------------
+
+Every pull request is tested on Linux, macOS and Windows for each supported Python, and the wheels are built for
+every platform. PRs are welcome.
+
+Development needs Rust and `uv <https://docs.astral.sh/uv/>`_. ``uv run`` builds the extension, rebuilding when
+the Rust sources change, and installs the development tools:
+
+.. code-block:: bash
+
+    uv run pytest                              # all tests, including benchmarks
+    uv run pytest --benchmark-disable          # skip the benchmark timing
+    uv run --python 3.15t pytest               # another Python: 3.11 to 3.15, or 3.14t/3.15t free-threaded
     uv run ruff format . && uv run ruff check .
-    uv run ty check
+    uv run ty check                            # type-checks the tests against fastuuid.pyi
     cargo fmt && cargo clippy --all-targets -- -D warnings
 
-The version number is stored in the `Cargo.toml` file. 
-To release a new version, update the version number in `Cargo.toml` and create a new tag with the version number. 
-Pipeline will pick it up and publish it to PyPI.
+The property-based tests run 2,000 examples each by default (the ``ci`` Hypothesis profile). Set
+``HYPOTHESIS_PROFILE=dev`` for 100 while iterating.
 
+The Rust code is in ``src/lib.rs``; ``fastuuid.pyi`` holds the type hints and must be kept in step with it.
+``build.rs`` exposes PyO3's ``Py_GIL_DISABLED`` setting to the code, for the parts that differ on free-threaded
+Python.
 
-PRs are welcome.
+Releasing
+---------
+
+1. Update dependencies if due: ``cargo update`` and ``uv lock --upgrade``, then run the checks above.
+2. Set the new version in ``Cargo.toml`` (the package takes its version from there) and merge to ``master``.
+3. Tag the merge commit with the bare version number, for example ``0.15.0``, and push the tag. CI builds every
+   wheel and the sdist, and publishes them to PyPI once all of them have built.
+4. Write the GitHub release notes, calling out dropped Python versions or platforms.

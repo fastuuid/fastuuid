@@ -88,6 +88,9 @@ fn random_node_id() -> [u8; 6] {
     Py_GIL_DISABLED,
     pyclass(module = "fastuuid", subclass, from_py_object)
 )]
+/// A UUID, with the same constructor, properties and comparisons as `uuid.UUID`, though not a subclass of it.
+///
+/// Give exactly one of `hex`, `bytes`, `bytes_le`, `fields` or `int`; `version` then sets the version and variant.
 #[derive(Clone)]
 #[allow(clippy::upper_case_acronyms)]
 struct UUID {
@@ -452,6 +455,7 @@ mod fastuuid {
         }
     }
 
+    /// Make a version 3 UUID from a namespace UUID and a name, hashed with MD5. `name` is bytes.
     #[pyfunction]
     fn uuid3(namespace: &UUID, name: &Bound<PyBytes>) -> UUID {
         UUID {
@@ -459,6 +463,7 @@ mod fastuuid {
         }
     }
 
+    /// Make a version 5 UUID from a namespace UUID and a name, hashed with SHA-1. `name` is bytes.
     #[pyfunction]
     fn uuid5(namespace: &UUID, name: &Bound<PyBytes>) -> UUID {
         UUID {
@@ -466,6 +471,7 @@ mod fastuuid {
         }
     }
 
+    /// Make `n` random version 4 UUIDs, without holding the GIL while generating them.
     #[pyfunction]
     fn uuid4_bulk(py: Python, n: usize) -> Vec<UUID> {
         py.detach(|| {
@@ -477,6 +483,8 @@ mod fastuuid {
         })
     }
 
+    /// Make `n` random version 4 UUIDs as 32-character lowercase hex strings without hyphens, without holding the
+    /// GIL while generating them.
     #[pyfunction]
     fn uuid4_as_strings_bulk(py: Python, n: usize) -> Vec<String> {
         py.detach(|| {
@@ -491,6 +499,7 @@ mod fastuuid {
         })
     }
 
+    /// Make a random version 4 UUID.
     #[pyfunction]
     fn uuid4() -> UUID {
         UUID {
@@ -498,6 +507,10 @@ mod fastuuid {
         }
     }
 
+    /// Make a version 1 UUID from the current time, a clock sequence and a node.
+    ///
+    /// Without `node`, uses `uuid.getnode()`: normally this machine's MAC address, which anyone seeing the UUID can
+    /// read. `uuid_v1mc()` uses a random node instead. Without `clock_seq`, takes it from a process-wide counter.
     #[pyfunction]
     #[pyo3(signature = (node=None, clock_seq=None))]
     fn uuid1(py: Python, node: Option<u64>, clock_seq: Option<u16>) -> PyResult<UUID> {
@@ -532,13 +545,11 @@ mod fastuuid {
         })
     }
 
-    /// Fast path for uuid1 with a randomly generated MAC address.
-    /// à la postgres' uuid extension.
-    /// Further Reading:
-    ///   - https://www.postgresql.org/docs/current/uuid-ossp.html
-    ///   - https://www.edgedb.com/docs/stdlib/uuid#function::std::uuid_generate_v1mc
-    ///   - https://supabase.com/blog/choosing-a-postgres-primary-key#uuidv1
-    ///   -
+    /// Make a version 1 UUID with a random node (multicast bit set) instead of this machine's MAC address, like
+    /// Postgres' uuid_generate_v1mc(): time-based without identifying the machine.
+    // Further reading:
+    //   - https://www.postgresql.org/docs/current/uuid-ossp.html
+    //   - https://supabase.com/blog/choosing-a-postgres-primary-key#uuidv1
     #[pyfunction]
     fn uuid_v1mc() -> UUID {
         UUID {
@@ -546,6 +557,7 @@ mod fastuuid {
         }
     }
 
+    /// Make `n` time-ordered version 7 UUIDs, without holding the GIL while generating them.
     #[pyfunction]
     fn uuid7_bulk(py: Python, n: usize) -> Vec<UUID> {
         py.detach(|| {
@@ -557,6 +569,8 @@ mod fastuuid {
         })
     }
 
+    /// Make `n` time-ordered version 7 UUIDs as 32-character lowercase hex strings without hyphens, without holding
+    /// the GIL while generating them.
     #[pyfunction]
     fn uuid7_as_strings_bulk(py: Python, n: usize) -> Vec<String> {
         py.detach(|| {
@@ -571,6 +585,7 @@ mod fastuuid {
         })
     }
 
+    /// Make a time-ordered version 7 UUID. UUIDs from one process increase in creation order, across all threads.
     #[pyfunction]
     fn uuid7() -> UUID {
         UUID {

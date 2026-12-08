@@ -31,17 +31,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest, windows-11-arm]
+        # macos-15, not macos-latest: the macOS 26 Apple Silicon runners that macos-latest now means are short of
+        # capacity, and a job left waiting for one is cancelled, which blocks every wheel build.
+        os: [ubuntu-latest, windows-latest, macos-15, windows-11-arm]
         python-version: ['3.11', '3.12', '3.13', '3.14', '3.14t', '3.15', '3.15t']
-        # GitHub's Apple Silicon runners (macos-latest) are short of capacity, and a job left waiting for one is
-        # cancelled, which blocks every wheel build. Test macOS on the oldest and newest Pythons and the free-threaded
-        # builds only; the versions between run on the other systems.
+        # Test macOS on the oldest and newest Pythons and the free-threaded builds only, for the same reason; the
+        # versions between run on the other systems.
         exclude:
-          - os: macos-latest
+          - os: macos-15
             python-version: '3.12'
-          - os: macos-latest
+          - os: macos-15
             python-version: '3.13'
-          - os: macos-latest
+          - os: macos-15
             python-version: '3.14'
     steps:
       - uses: actions/checkout@v5

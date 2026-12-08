@@ -25,9 +25,6 @@ jobs:
           uv run --locked --python 3.14 ruff format --check .
           uv run --locked --python 3.14 ruff check .
           uv run --locked --python 3.14 ty check
-      - name: README renders on PyPI
-        # PyPI rejects an upload whose description does not render; check before the release, not during it
-        run: uvx --from readme-renderer python -m readme_renderer README.rst -o /dev/null
 
   test:
     runs-on: ${{ matrix.os }}

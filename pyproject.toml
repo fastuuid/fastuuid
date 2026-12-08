@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "fastuuid"
 description = "Python bindings to Rust's UUID library."
-readme = "README.rst"
+readme = "README.md"
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]
 dynamic = ["version"]

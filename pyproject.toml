@@ -55,3 +55,7 @@ select = ["E4", "E7", "E9", "F", "I", "UP"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["fastuuid"]
+
+[tool.ty.environment]
+# Check against every platform, not just the one ty runs on: the tests use os.fork, which Windows lacks
+python-platform = "all"

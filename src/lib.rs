@@ -1,9 +1,8 @@
 use pyo3::class::basic::CompareOp;
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyDict, PyInt, PyTuple};
-use rand::random;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::iter;
@@ -60,17 +59,16 @@ fn next_v1_ticks() -> u64 {
 /// significant bit of the first octet". This works out to be the 41st bit
 /// counting from 1 being the least significant bit, or 1<<40.
 ///
+/// The bytes come from the operating system (getrandom), as uuid4() does, not from a user-space generator such as
+/// rand's ThreadRng: from rand 0.9 that is not reseeded after fork(), so a forked child (multiprocessing, gunicorn,
+/// celery) would repeat its parent's nodes.
 #[inline]
-fn random_node_id() -> [u8; 6] {
-    let bytes = random::<u64>().to_be_bytes();
-    [
-        bytes[2] | 0x01, // set multicast bit
-        bytes[3],
-        bytes[4],
-        bytes[5],
-        bytes[6],
-        bytes[7],
-    ]
+fn random_node_id() -> PyResult<[u8; 6]> {
+    let mut bytes = [0u8; 6];
+    getrandom::fill(&mut bytes)
+        .map_err(|err| PyOSError::new_err(format!("could not get random bytes: {err}")))?;
+    bytes[0] |= 0x01; // set multicast bit
+    Ok(bytes)
 }
 
 // The freelist keeps up to 1000 freed UUID objects for reuse, which speeds up allocation with the GIL. In PyO3 a
@@ -549,10 +547,10 @@ mod fastuuid {
     //   - https://www.postgresql.org/docs/current/uuid-ossp.html
     //   - https://supabase.com/blog/choosing-a-postgres-primary-key#uuidv1
     #[pyfunction]
-    fn uuid_v1mc() -> UUID {
-        UUID {
-            handle: Uuid::now_v1(&random_node_id()),
-        }
+    fn uuid_v1mc() -> PyResult<UUID> {
+        Ok(UUID {
+            handle: Uuid::now_v1(&random_node_id()?),
+        })
     }
 
     /// Make `n` time-ordered version 7 UUIDs, without holding the GIL while generating them.

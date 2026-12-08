@@ -16,7 +16,8 @@ name = "fastuuid"
 crate-type = ["cdylib"]
 
 [dependencies]
-rand = "0.10"
+# The operating system's random source, as the uuid crate uses for uuid4(): safe across fork()
+getrandom = "0.4"
 
 [dependencies.pyo3]
 version = "0.30"

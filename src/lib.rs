@@ -144,12 +144,7 @@ mod fastuuid {
                     let builder = Builder::from_slice(bytes.as_bytes());
 
                     match builder {
-                        Ok(mut builder) => {
-                            if let Some(v) = version {
-                                builder.set_version(v);
-                            }
-                            Ok(builder.into_uuid())
-                        }
+                        Ok(builder) => Ok(builder.into_uuid()),
                         Err(_) => Err(PyErr::new::<PyValueError, &str>(
                             "bytes is not a 16-char string",
                         )),
@@ -169,11 +164,7 @@ mod fastuuid {
                         a[4..6].reverse();
                         a[6..8].reverse();
 
-                        let mut builder = Builder::from_bytes(a);
-                        if let Some(v) = version {
-                            builder.set_version(v);
-                        }
-                        Ok(builder.into_uuid())
+                        Ok(Builder::from_bytes(a).into_uuid())
                     }
                 }
                 (None, None, None, Some(fields), None) => {
@@ -250,10 +241,17 @@ mod fastuuid {
                 )),
             };
 
-            match result {
-                Ok(handle) => Ok(UUID { handle }),
-                Err(e) => Err(e),
-            }
+            // As uuid.UUID does: a version, whichever form the value came in, overwrites the version bits and sets
+            // the variant to RFC 4122's.
+            let handle = match version {
+                Some(v) => {
+                    let mut builder = Builder::from_u128(result?.as_u128());
+                    builder.set_variant(Variant::RFC4122).set_version(v);
+                    builder.into_uuid()
+                }
+                None => result?,
+            };
+            Ok(UUID { handle })
         }
 
         #[getter]

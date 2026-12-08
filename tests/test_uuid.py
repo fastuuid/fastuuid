@@ -430,3 +430,20 @@ def test_uuid1_default_node_is_getnode():
     # Without a node, uuid1() uses this machine's node, as uuid.uuid1() does
     assert uuid1().node == uuid.getnode()
     assert uuid1().node == uuid1().node
+
+
+@given(slow_uuid=uuids(), version=integers(min_value=1, max_value=5))
+def test_version_argument_matches_stdlib(slow_uuid, version):
+    # version= overwrites the version bits and sets the RFC 4122 variant, whichever form the value is given in
+    expected = uuid.UUID(int=slow_uuid.int, version=version)
+    for kwargs in (
+        {"hex": slow_uuid.hex},
+        {"bytes": slow_uuid.bytes},
+        {"bytes_le": slow_uuid.bytes_le},
+        {"fields": slow_uuid.fields},
+        {"int": slow_uuid.int},
+    ):
+        fast_uuid = UUID(**kwargs, version=version)
+        assert str(fast_uuid) == str(expected), kwargs
+        assert fast_uuid.version == expected.version
+        assert fast_uuid.variant == expected.variant

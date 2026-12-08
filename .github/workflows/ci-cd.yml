@@ -36,10 +36,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v6
+      - name: Install Python
+        # A plain '3.14' installs the standard (GIL) build; '3.14t' the free-threaded one
+        run: uv python install ${{ matrix.python-version }}
       - name: Run tests
         # uv builds the extension with maturin (the build backend) and installs it with the dev dependency group.
-        # A plain '3.14' request can be answered by a free-threaded 3.14, so ask for the GIL build explicitly
-        # ('3.14+gil') unless the leg is a free-threaded one ('3.14t').
+        # A plain '3.14' request can be answered by a free-threaded 3.14 if one is installed, so ask for the GIL
+        # build ('3.14+gil') unless the leg is a free-threaded one. uv never downloads for a '+gil' request, hence
+        # the install step.
         run: >-
           uv run --locked --python ${{ endsWith(matrix.python-version, 't') && matrix.python-version || format('{0}+gil', matrix.python-version) }}
           pytest -vv

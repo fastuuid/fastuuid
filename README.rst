@@ -133,7 +133,16 @@ the Rust sources change, and installs the development tools:
     uv run ty check                            # type-checks the tests against fastuuid.pyi
     cargo fmt && cargo clippy --all-targets -- -D warnings
 
-The property-based tests run 2,000 examples each by default (the ``ci`` Hypothesis profile). Set
+To test every supported Python, as CI does, give each its own environment so switching does not rebuild one shared
+``.venv`` each time. ``+gil`` asks for the standard build, as a plain ``3.14`` may find a free-threaded one:
+
+.. code-block:: bash
+
+    for v in 3.11+gil 3.12+gil 3.13+gil 3.14+gil 3.14t 3.15+gil 3.15t; do
+        UV_PROJECT_ENVIRONMENT=.venv-$v uv run --python $v pytest --benchmark-disable || break
+    done
+
+uv downloads any Python it cannot find. The property-based tests run 2,000 examples each by default (the ``ci`` Hypothesis profile). Set
 ``HYPOTHESIS_PROFILE=dev`` for 100 while iterating.
 
 The Rust code is in ``src/lib.rs``; ``fastuuid.pyi`` holds the type hints and must be kept in step with it.

@@ -8,7 +8,7 @@ FastUUID is a library which provides CPython bindings to Rust's UUID library.
 
 The provided API is exactly as Python's builtin UUID class. The supported UUID versions are v1, v3, v4, v5, and v7.
 
-It is supported on Python 3.8, 3.9, 3.10, 3.11, 3.12, 3.13, 3.14
+It is supported on Python 3.11, 3.12, 3.13, 3.14 and 3.15, including the free-threaded builds of 3.14 and 3.15.
 
 Why?
 ----
@@ -61,6 +61,16 @@ Contributing
 ============
 
 We are running tests and build's for all target python versions for every PR.
+
+Development needs Rust and `uv <https://docs.astral.sh/uv/>`_. ``uv run`` builds the extension and installs the
+development tools:
+
+.. code-block:: bash
+
+    uv run pytest                          # tests; add --python 3.15 (or 3.15t) for another version
+    uv run ruff format . && uv run ruff check .
+    uv run ty check
+    cargo fmt && cargo clippy --all-targets -- -D warnings
 
 The version number is stored in the `Cargo.toml` file. 
 To release a new version, update the version number in `Cargo.toml` and create a new tag with the version number. 

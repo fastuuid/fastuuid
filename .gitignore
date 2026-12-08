@@ -125,3 +125,6 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+# uv (dev tooling only; the package itself has no Python dependencies)
+uv.lock

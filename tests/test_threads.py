@@ -53,6 +53,6 @@ def test_uuid1_unique_across_threads():
     _unique_across_threads(lambda: fastuuid.uuid1(node=1))
 
 
-@pytest.mark.parametrize("make", [fastuuid.uuid4, fastuuid.uuid7, fastuuid.uuid_v1mc])
+@pytest.mark.parametrize("make", [fastuuid.uuid4, fastuuid.uuid6, fastuuid.uuid7, fastuuid.uuid8, fastuuid.uuid_v1mc])
 def test_unique_across_threads(make):
     _unique_across_threads(make)

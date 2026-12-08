@@ -2,13 +2,14 @@ import copy
 import pickle
 import re
 import sys
+import time
 import uuid
 
 import pytest
 from hypothesis import given
 from hypothesis.strategies import binary, integers, lists, text, tuples, uuids
 
-from fastuuid import UUID, uuid1, uuid3, uuid4, uuid5, uuid7, uuid_v1mc
+from fastuuid import UUID, uuid1, uuid3, uuid4, uuid5, uuid6, uuid7, uuid8, uuid_v1mc
 
 UUID_REGEX = re.compile("[0-F]{8}-([0-F]{4}-){3}[0-F]{12}", re.I)
 
@@ -475,3 +476,52 @@ def test_version_errors_match_stdlib(kwargs, error):
         uuid.UUID(**kwargs)
     with pytest.raises(error):
         UUID(**kwargs)
+
+
+def _v6_timestamp(u):
+    # Version 6 stores version 1's 60-bit timestamp with the 48 most significant bits first
+    return ((u.int >> 80) << 12) | ((u.int >> 64) & 0xFFF)
+
+
+def test_uuid6():
+    before = time.time_ns() // 100 + 0x01B21DD213814000
+    made = [uuid6() for _ in range(1000)]
+    after = time.time_ns() // 100 + 0x01B21DD213814000
+    assert all(u.version == 6 and u.variant == "specified in RFC 4122" for u in made)
+    assert all(u.node == uuid.getnode() for u in made)
+    timestamps = [_v6_timestamp(u) for u in made]
+    assert timestamps == sorted(set(timestamps))  # strictly increasing: never repeats
+    # A second's slack: time.time_ns() is coarse on some systems (Windows before Python 3.13)
+    assert before - 10**7 <= timestamps[0] and timestamps[-1] <= after + 10**7 + len(made)
+    assert made == sorted(made)  # sorts by creation time, the point of version 6
+
+
+@given(node=integers(0, 2**48 - 1), clock_seq=integers(0, 2**14 - 1))
+def test_uuid6_fields(node, clock_seq):
+    u = uuid6(node=node, clock_seq=clock_seq)
+    assert u.node == node
+    assert (u.clock_seq_hi_variant & 0x3F) << 8 | u.clock_seq_low == clock_seq
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="uuid.UUID decodes version 6 timestamps from Python 3.14")
+def test_uuid6_time_matches_stdlib():
+    u = uuid6()
+    assert uuid.UUID(str(u)).time == _v6_timestamp(u)
+
+
+@given(a=integers(-(2**70), 2**70), b=integers(-(2**20), 2**20), c=integers(-(2**70), 2**70))
+def test_uuid8_matches_stdlib(a, b, c):
+    # uuid.uuid8()'s layout (Python 3.14+): each block masked to its width, then version 8 and the RFC 4122 variant
+    blocks = (a & 0xFFFF_FFFF_FFFF) << 80 | (b & 0xFFF) << 64 | (c & 0x3FFF_FFFF_FFFF_FFFF)
+    fast = uuid8(a, b, c)
+    assert fast.int == blocks | 8 << 76 | 0b10 << 62
+    assert fast.version == 8
+    assert fast.variant == "specified in RFC 4122"
+    if sys.version_info >= (3, 14):
+        assert str(fast) == str(uuid.uuid8(a, b, c))
+
+
+def test_uuid8_random_blocks():
+    made = {uuid8() for _ in range(1000)}
+    assert len(made) == 1000
+    assert all(u.version == 8 for u in made)

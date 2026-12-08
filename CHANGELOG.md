@@ -17,6 +17,7 @@ Notable changes in each release, newest first. Releases before 0.15.0 are descri
   them, so calls on different threads run in parallel.
 - Wheels for armv7 Linux and Windows on Arm.
 - `UUID(..., version=n)` accepts versions 6, 7 and 8, as `uuid.UUID` does from Python 3.14.
+- `uuid6()` and `uuid8()`, as in the `uuid` module from Python 3.14, on every supported Python.
 - Docstrings for every function, and a README covering the API and how fastuuid differs from the `uuid` module.
 
 ### Fixed

@@ -578,6 +578,65 @@ mod fastuuid {
         })
     }
 
+    /// Make a version 6 UUID: version 1's fields with the timestamp's most significant bits first, so UUIDs sort by
+    /// creation time. Defaults as `uuid1()`: `node` from `uuid.getnode()`, a random `clock_seq`.
+    #[pyfunction]
+    #[pyo3(signature = (node=None, clock_seq=None))]
+    fn uuid6(py: Python, node: Option<u64>, clock_seq: Option<u16>) -> PyResult<UUID> {
+        let node = match node {
+            Some(node) => {
+                let bytes = node.to_be_bytes();
+                [bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]]
+            }
+            None => machine_node(py)?,
+        };
+        let clock_seq = match clock_seq {
+            Some(clock_seq) => clock_seq,
+            None => random_clock_seq()?,
+        };
+        // The same never-repeating timestamp sequence as version 1, as CPython keeps one for version 6
+        let ts = Timestamp::from_gregorian_time(next_v1_ticks(), clock_seq & 0x3FFF);
+        Ok(UUID {
+            handle: Uuid::new_v6(ts, &node),
+        })
+    }
+
+    /// Make a version 8 UUID from three custom blocks, as `uuid.uuid8()`: `a` fills the first 48 bits, `b` the next
+    /// 12 and `c` the last 62, each masked to its width. A block not given is random.
+    #[pyfunction]
+    #[pyo3(signature = (a=None, b=None, c=None))]
+    fn uuid8(
+        a: Option<&Bound<PyAny>>,
+        b: Option<&Bound<PyAny>>,
+        c: Option<&Bound<PyAny>>,
+    ) -> PyResult<UUID> {
+        // Random bits for the blocks not given, from one call to the OS
+        let random = if a.is_none() || b.is_none() || c.is_none() {
+            u128::from_be_bytes(os_random::<16>()?)
+        } else {
+            0
+        };
+        // A given block is masked in Python, as uuid.uuid8() does, so any int is accepted (negative or wider than
+        // the block); a missing one takes its bits from `random`.
+        let block = |value: Option<&Bound<PyAny>>, mask: u64, shift: u32| -> PyResult<u128> {
+            let bits = match value {
+                Some(value) => value.bitand(mask)?.extract::<u64>()?,
+                None => (random >> shift) as u64 & mask,
+            };
+            Ok(u128::from(bits) << shift)
+        };
+        let int = block(a, 0xFFFF_FFFF_FFFF, 80)?
+            | block(b, 0xFFF, 64)?
+            | block(c, 0x3FFF_FFFF_FFFF_FFFF, 0)?;
+        let mut builder = Builder::from_u128(int);
+        builder
+            .set_variant(Variant::RFC4122)
+            .set_version(Version::Custom);
+        Ok(UUID {
+            handle: builder.into_uuid(),
+        })
+    }
+
     /// Make `n` time-ordered version 7 UUIDs, without holding the GIL while generating them.
     #[pyfunction]
     fn uuid7_bulk(py: Python, n: usize) -> Vec<UUID> {

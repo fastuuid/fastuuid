@@ -21,6 +21,8 @@ RANDOM_PARTS = {
     "uuid7": (fastuuid.uuid7, lambda u: u.int & ((1 << 74) - 1)),  # the random bits after the millisecond time
     "uuid_v1mc": (fastuuid.uuid_v1mc, lambda u: u.node),
     "uuid1": (lambda: fastuuid.uuid1(node=1), lambda u: (u.clock_seq_hi_variant & 0x3F) << 8 | u.clock_seq_low),
+    "uuid6": (lambda: fastuuid.uuid6(node=1), lambda u: (u.clock_seq_hi_variant & 0x3F) << 8 | u.clock_seq_low),
+    "uuid8": (fastuuid.uuid8, lambda u: u.int),
 }
 
 
@@ -42,7 +44,7 @@ def test_child_after_fork_does_not_repeat_parent(name):
     with os.fdopen(read_end, "rb") as child_output:
         child = pickle.load(child_output)
     os.waitpid(pid, 0)
-    if name == "uuid1":
+    if name in ("uuid1", "uuid6"):
         # A 14-bit clock sequence repeats by chance within 100 draws, so check the sequence as a whole
         assert parent != child
     else:

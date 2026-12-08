@@ -87,8 +87,10 @@ two share a timestamp.
   `uuid.UUID`, such as Django's `UUIDField` and SQLAlchemy's `Uuid`, reject it. Convert where needed with
   `uuid.UUID(int=u.int)`.
 - `uuid3()` and `uuid5()` take `name` as `bytes`, not `str`: encode first.
-- Hex strings must have hyphens in the standard places, if any: `uuid.UUID` drops hyphens wherever they are.
-  Upper-case `URN:UUID:` prefixes are accepted; `urn:uuid:` combined with braces is not.
+- Hex strings must have hyphens in the standard places or none: `uuid.UUID` drops hyphens wherever they are. Also
+  rejected: `urn:uuid:` combined with braces, and what `uuid.UUID` lets through from `int()`, such as surrounding
+  spaces, a sign, underscores and non-ASCII digits. Upper-case `URN:UUID:` prefixes are accepted, which `uuid.UUID`
+  rejects. Any string fastuuid reads, `uuid.UUID` reads as the same UUID.
 - `uuid1()` and `uuid6()` read `uuid.getnode()` once per process, so patching `uuid.getnode` after the first call
   has no effect on them.
 - `uuid6()`, `uuid8()` and `version=` values 6 to 8 work on every supported Python; the `uuid` module has them only

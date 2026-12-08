@@ -31,6 +31,15 @@ Notable changes in each release, newest first. Releases before 0.15.0 are descri
   matches `uuid.UUID` for every form, including its errors: `ValueError` for a version outside 1 to 8, checked
   after the value's form.
 - `uuid1()` and `uuid_v1mc()` no longer fail when the system clock reads earlier than 1970.
+- `uuid1(node=...)` with a node wider than 48 bits silently dropped the extra bits, returning a UUID with a different
+  node. It now raises `ValueError`, as `uuid.uuid1()` does.
+- `uuid1()` and `uuid6()` raised `OverflowError` for a `clock_seq` that is negative or above 65535. They now keep its
+  low 14 bits, as the `uuid` module does; `uuid6()` likewise keeps the low 48 bits of any node.
+- `UUID(int=...)` outside 128 bits, `UUID(fields=...)` with a negative node and `UUID(..., version=...)` with a huge
+  version raise the same `ValueError` as `uuid.UUID`, instead of `OverflowError` or a different message.
+- `UUID("{...}")` with the 32 digits inside braces but no hyphens is accepted, as `uuid.UUID` accepts it.
+- `UUID` objects can be pickled with protocols 0 and 1 too. Pickles made by earlier versions still load, and the
+  ones made now load in earlier versions.
 - The PyPI page now shows the README and the BSD-3-Clause licence.
 - The type hints (`fastuuid.pyi`) match the module.
 

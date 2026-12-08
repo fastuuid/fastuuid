@@ -1,7 +1,7 @@
 use pyo3::class::basic::CompareOp;
 use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyInt, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyInt, PyTuple, PyType};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::iter;
@@ -103,8 +103,49 @@ fn machine_node(py: Python) -> PyResult<[u8; 6]> {
             & 0xFFFF_FFFF_FFFF;
         MACHINE_NODE.store(node, Ordering::Relaxed);
     }
+    Ok(node_bytes(node))
+}
+
+/// The low 48 bits of `node`, as the six bytes of a UUID's node field.
+fn node_bytes(node: u64) -> [u8; 6] {
     let bytes = node.to_be_bytes();
-    Ok([bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])
+    [bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]]
+}
+
+/// An int argument that must fit `T`, reported as `uuid.UUID` reports one out of range: a `ValueError` with
+/// `message`. A value that is not an int at all stays a `TypeError`.
+fn in_range<T>(py: Python, extracted: PyResult<T>, message: &'static str) -> PyResult<T> {
+    extracted.map_err(|err| {
+        if err.is_instance_of::<PyTypeError>(py) {
+            err
+        } else {
+            PyValueError::new_err(message)
+        }
+    })
+}
+
+/// `value & mask` computed in Python, so that any int is accepted, negative or wider than the mask, as the `uuid`
+/// module masks `clock_seq`, `uuid6()`'s node and `uuid8()`'s blocks.
+fn masked(value: &Bound<PyAny>, mask: u64) -> PyResult<u64> {
+    value.bitand(mask)?.extract::<u64>()
+}
+
+/// A node and a clock sequence for a version 1 or 6 UUID. A missing node is `uuid.getnode()`; a missing clock_seq
+/// is random. A given clock_seq keeps its low 14 bits, as in the `uuid` module.
+fn node_and_clock_seq(
+    py: Python,
+    node: Option<u64>,
+    clock_seq: Option<&Bound<PyAny>>,
+) -> PyResult<([u8; 6], u16)> {
+    let node = match node {
+        Some(node) => node_bytes(node),
+        None => machine_node(py)?,
+    };
+    let clock_seq = match clock_seq {
+        Some(clock_seq) => masked(clock_seq, 0x3FFF)? as u16,
+        None => random_clock_seq()?,
+    };
+    Ok((node, clock_seq))
 }
 
 // The freelist keeps up to 1000 freed UUID objects for reuse, which speeds up allocation with the GIL. In PyO3 a
@@ -150,11 +191,17 @@ mod fastuuid {
             bytes: Option<&Bound<PyBytes>>,
             bytes_le: Option<&Bound<PyBytes>>,
             fields: Option<&Bound<PyTuple>>,
-            int: Option<u128>,
-            version: Option<i64>,
+            int: Option<&Bound<PyAny>>,
+            version: Option<&Bound<PyAny>>,
         ) -> PyResult<Self> {
             let result: PyResult<Uuid> = match (hex, bytes, bytes_le, fields, int) {
                 (Some(hex), None, None, None, None) => {
+                    // uuid.UUID also accepts the 32 digits without hyphens inside braces, which the uuid crate does
+                    // not: unwrap those here.
+                    let hex = match hex.strip_prefix('{').and_then(|h| h.strip_suffix('}')) {
+                        Some(inner) if inner.len() == 32 => inner,
+                        _ => hex,
+                    };
                     if let Ok(uuid) = Uuid::parse_str(hex) {
                         Ok(uuid)
                     } else {
@@ -243,11 +290,14 @@ mod fastuuid {
 
                         let clock_seq_low = clock_seq_low?;
 
-                        let node = f.get_item(5)?.cast::<PyInt>()?.extract::<u128>()?;
+                        let message = "field 6 out of range (need a 48-bit value)";
+                        let node = in_range(
+                            f.py(),
+                            f.get_item(5)?.cast::<PyInt>()?.extract::<u128>(),
+                            message,
+                        )?;
                         if node >= (1 << 48) {
-                            return Err(PyErr::new::<PyValueError, &str>(
-                                "field 6 out of range (need a 48-bit value)",
-                            ));
+                            return Err(PyValueError::new_err(message));
                         }
 
                         let clock_seq = clock_seq_hi_variant.wrapping_shl(8) | clock_seq_low;
@@ -259,7 +309,11 @@ mod fastuuid {
                         Ok(Uuid::from_u128(int))
                     }
                 }
-                (None, None, None, None, Some(int)) => Ok(Uuid::from_u128(int)),
+                (None, None, None, None, Some(int)) => Ok(Uuid::from_u128(in_range(
+                    int.py(),
+                    int.extract::<u128>(),
+                    "int is out of range (need a 128-bit value)",
+                )?)),
                 _ => Err(PyErr::new::<PyTypeError, &str>(
                     "one of the hex, bytes, bytes_le, fields, or int arguments must be given",
                 )),
@@ -268,6 +322,14 @@ mod fastuuid {
             // As uuid.UUID does, the value's form is checked before the version: a version, whichever form the value
             // came in, overwrites the version bits and sets the variant to RFC 4122's.
             let result = result?;
+            let version = match version {
+                Some(version) => Some(in_range(
+                    version.py(),
+                    version.extract::<i64>(),
+                    "illegal version number",
+                )?),
+                None => None,
+            };
             let version = match version {
                 Some(1) => Some(Version::Mac),
                 Some(2) => Some(Version::Dce),
@@ -446,6 +508,26 @@ mod fastuuid {
             Ok(self.int())
         }
 
+        /// Pickle as a call to the class with the value as `int`. Every pickle protocol supports that (0 and 1
+        /// cannot use `__getnewargs__`), and every fastuuid version loads it. `__setstate__` and `__getnewargs__`
+        /// stay, to load pickles made by earlier versions.
+        #[allow(clippy::type_complexity)]
+        fn __reduce__<'py>(
+            slf: &Bound<'py, Self>,
+        ) -> (
+            Bound<'py, PyType>,
+            (
+                Option<&'py str>,
+                Option<&'py str>,
+                Option<&'py str>,
+                Option<&'py str>,
+                u128,
+            ),
+        ) {
+            let int = slf.borrow().handle.as_u128();
+            (slf.get_type(), (None, None, None, None, int))
+        }
+
         pub fn __getstate__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
             Ok(PyBytes::new(py, self.bytes()))
         }
@@ -549,18 +631,24 @@ mod fastuuid {
     /// read. `uuid_v1mc()` uses a random node instead. Without `clock_seq`, picks a random one.
     #[pyfunction]
     #[pyo3(signature = (node=None, clock_seq=None))]
-    fn uuid1(py: Python, node: Option<u64>, clock_seq: Option<u16>) -> PyResult<UUID> {
+    fn uuid1(
+        py: Python,
+        node: Option<&Bound<PyAny>>,
+        clock_seq: Option<&Bound<PyAny>>,
+    ) -> PyResult<UUID> {
+        // As uuid.uuid1(): a node outside 48 bits is an error, not cut down to fit
         let node = match node {
             Some(node) => {
-                let bytes = node.to_be_bytes();
-                [bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]]
+                let message = "field 6 out of range (need a 48-bit value)";
+                let node = in_range(py, node.extract::<u64>(), message)?;
+                if node >= 1 << 48 {
+                    return Err(PyValueError::new_err(message));
+                }
+                Some(node)
             }
-            None => machine_node(py)?,
+            None => None,
         };
-        let clock_seq = match clock_seq {
-            Some(clock_seq) => clock_seq,
-            None => random_clock_seq()?,
-        };
+        let (node, clock_seq) = node_and_clock_seq(py, node, clock_seq)?;
         Ok(UUID {
             handle: new_v1(clock_seq, &node),
         })
@@ -582,20 +670,19 @@ mod fastuuid {
     /// creation time. Defaults as `uuid1()`: `node` from `uuid.getnode()`, a random `clock_seq`.
     #[pyfunction]
     #[pyo3(signature = (node=None, clock_seq=None))]
-    fn uuid6(py: Python, node: Option<u64>, clock_seq: Option<u16>) -> PyResult<UUID> {
+    fn uuid6(
+        py: Python,
+        node: Option<&Bound<PyAny>>,
+        clock_seq: Option<&Bound<PyAny>>,
+    ) -> PyResult<UUID> {
+        // As uuid.uuid6(), unlike uuid1(): the node keeps its low 48 bits, whatever the int
         let node = match node {
-            Some(node) => {
-                let bytes = node.to_be_bytes();
-                [bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]]
-            }
-            None => machine_node(py)?,
+            Some(node) => Some(masked(node, 0xFFFF_FFFF_FFFF)?),
+            None => None,
         };
-        let clock_seq = match clock_seq {
-            Some(clock_seq) => clock_seq,
-            None => random_clock_seq()?,
-        };
+        let (node, clock_seq) = node_and_clock_seq(py, node, clock_seq)?;
         // The same never-repeating timestamp sequence as version 1, as CPython keeps one for version 6
-        let ts = Timestamp::from_gregorian_time(next_v1_ticks(), clock_seq & 0x3FFF);
+        let ts = Timestamp::from_gregorian_time(next_v1_ticks(), clock_seq);
         Ok(UUID {
             handle: Uuid::new_v6(ts, &node),
         })
@@ -620,7 +707,7 @@ mod fastuuid {
         // the block); a missing one takes its bits from `random`.
         let block = |value: Option<&Bound<PyAny>>, mask: u64, shift: u32| -> PyResult<u128> {
             let bits = match value {
-                Some(value) => value.bitand(mask)?.extract::<u64>()?,
+                Some(value) => masked(value, mask)?,
                 None => (random >> shift) as u64 & mask,
             };
             Ok(u128::from(bits) << shift)

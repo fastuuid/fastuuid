@@ -1,4 +1,3 @@
-#![deny(warnings)]
 extern crate pyo3;
 extern crate rand;
 extern crate uuid;
@@ -34,7 +33,8 @@ fn random_node_id() -> [u8; 6] {
     ]
 }
 
-#[pymodule]
+// No GIL needed: UUID is immutable apart from __setstate__, which PyO3's borrow checking guards.
+#[pymodule(gil_used = false)]
 mod fastuuid {
     use super::*;
 
@@ -158,13 +158,12 @@ mod fastuuid {
 
                         let clock_seq_hi_variant = clock_seq_hi_variant?;
 
-                        let clock_seq_low =
-                            match f.get_item(4)?.cast::<PyInt>()?.extract::<u8>() {
-                                Ok(clock_seq_low) => Ok(u128::from(clock_seq_low)),
-                                Err(_) => Err(PyErr::new::<PyValueError, &str>(
-                                    "field 5 out of range (need a 8-bit value)",
-                                )),
-                            };
+                        let clock_seq_low = match f.get_item(4)?.cast::<PyInt>()?.extract::<u8>() {
+                            Ok(clock_seq_low) => Ok(u128::from(clock_seq_low)),
+                            Err(_) => Err(PyErr::new::<PyValueError, &str>(
+                                "field 5 out of range (need a 8-bit value)",
+                            )),
+                        };
 
                         let clock_seq_low = clock_seq_low?;
 

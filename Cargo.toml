@@ -22,6 +22,9 @@ rand = "0.10"
 version = "0.30"
 features = ["extension-module"]
 
+[build-dependencies]
+pyo3-build-config = "0.30"
+
 [dependencies.uuid]
 version = "1.23"
 features = ["v1", "v3", "v4", "v5", "v7"]

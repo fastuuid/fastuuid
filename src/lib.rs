@@ -6,7 +6,39 @@ use rand::random;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::iter;
-use uuid::{Builder, ContextV1, Timestamp, Uuid, Variant, Version};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::{Builder, Timestamp, Uuid, Variant, Version};
+
+/// 100ns intervals between the Gregorian epoch of version 1 UUIDs (15 October 1582) and the Unix epoch.
+const GREGORIAN_TO_UNIX_TICKS: u64 = 0x01B2_1DD2_1381_4000;
+
+/// The timestamp of the last `uuid1()` given a clock_seq, in 100ns ticks since the Gregorian epoch. One per process,
+/// shared by every thread, so that no two such calls use the same timestamp.
+static LAST_V1_TICKS: AtomicU64 = AtomicU64::new(0);
+
+/// The timestamp for a `uuid1()` with a caller-chosen clock_seq: the current time, or one tick after the previous
+/// such call if the clock has not moved on (or went backwards). The same rule as CPython's `uuid.uuid1()`.
+///
+/// The caller fixes the clock_seq and node, so the timestamp is all that tells two such UUIDs apart. Without this,
+/// two threads reading the clock within the same 100ns produce the same UUID, which free-threaded Python makes
+/// likely: nothing then stops the calls running at the same moment.
+fn next_v1_ticks() -> u64 {
+    let since_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is before 1970");
+    let now = (since_unix.as_nanos() / 100) as u64 + GREGORIAN_TO_UNIX_TICKS;
+    // Compare-and-swap loop: if another thread moved LAST_V1_TICKS since we read it, read again and retry, so each
+    // call gets its own tick.
+    let mut last = LAST_V1_TICKS.load(Ordering::Acquire);
+    loop {
+        let next = now.max(last + 1);
+        match LAST_V1_TICKS.compare_exchange_weak(last, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return next,
+            Err(current) => last = current,
+        }
+    }
+}
 
 /// Generate a random node ID.
 /// In hope to be compliant with RFC4122, we set the multicast bit to 1.
@@ -29,17 +61,35 @@ fn random_node_id() -> [u8; 6] {
     ]
 }
 
+// The freelist keeps up to 1000 freed UUID objects for reuse, which speeds up allocation with the GIL. In PyO3 a
+// freelist sits behind one process-wide lock, so on free-threaded Python every thread making or freeing a UUID queues
+// on it: 8 threads ran about 5x slower than 1. Free-threaded builds go without it.
+//
+// UUID is defined here rather than inside the module below because `#[pymodule]` only exports a class whose
+// `#[pyclass]` it can see, and it cannot see one inside `cfg_attr`. `module` keeps `UUID.__module__` as "fastuuid",
+// which pickle needs.
+#[cfg_attr(
+    not(Py_GIL_DISABLED),
+    pyclass(module = "fastuuid", subclass, freelist = 1000, from_py_object)
+)]
+#[cfg_attr(
+    Py_GIL_DISABLED,
+    pyclass(module = "fastuuid", subclass, from_py_object)
+)]
+#[derive(Clone)]
+#[allow(clippy::upper_case_acronyms)]
+struct UUID {
+    handle: Uuid,
+}
+
 // No GIL needed: UUID is immutable apart from __setstate__, which PyO3's borrow checking guards.
 #[pymodule(gil_used = false)]
 mod fastuuid {
     use super::*;
 
-    #[pyclass(subclass, freelist = 1000, from_py_object)]
-    #[derive(Clone)]
-    #[allow(clippy::upper_case_acronyms)]
-    struct UUID {
-        handle: Uuid,
-    }
+    // Defined above, outside this module: see the comment there.
+    #[pymodule_export]
+    use super::UUID;
 
     #[pymethods]
     impl UUID {
@@ -455,9 +505,8 @@ mod fastuuid {
         };
         Ok(match clock_seq {
             Some(clock_seq) => {
-                // Timestamp::now(ContextV1::new(clock_seq)) acquires an Atomic<u16>.
-                // If we can avoid it, we can probably get another performance boost.
-                let ts = Timestamp::now(ContextV1::new(clock_seq));
+                // clock_seq is 14 bits in a version 1 UUID; the top two bits of the field hold the variant.
+                let ts = Timestamp::from_gregorian_time(next_v1_ticks(), clock_seq & 0x3FFF);
                 UUID {
                     handle: Uuid::new_v1(ts, &node),
                 }

@@ -458,3 +458,20 @@ def test_rfc_9562_versions(slow_uuid, version):
     fast_uuid = UUID(int=slow_uuid.int, version=version)
     assert fast_uuid.version == version
     assert fast_uuid.variant == "specified in RFC 4122"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error"),
+    [
+        ({"version": 9}, TypeError),  # no value given: reported before the version
+        ({"int": 0, "version": 0}, ValueError),
+        ({"int": 0, "version": 9}, ValueError),
+        ({"int": 0, "version": -1}, ValueError),
+        ({"int": 0, "version": 300}, ValueError),
+    ],
+)
+def test_version_errors_match_stdlib(kwargs, error):
+    with pytest.raises(error):
+        uuid.UUID(**kwargs)
+    with pytest.raises(error):
+        UUID(**kwargs)

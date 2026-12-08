@@ -22,16 +22,20 @@ Notable changes in each release, newest first. Releases before 0.15.0 are descri
 ### Fixed
 
 - `uuid1(node=..., clock_seq=...)` could return the same UUID twice when called from several threads at once.
-  Timestamps now always move forward, as in `uuid.uuid1()`.
+  Every version 1 UUID (`uuid1()` and `uuid_v1mc()`) now takes its timestamp from one process-wide sequence that
+  always moves forward, as in `uuid.uuid1()`, so no two from a process share a timestamp.
+- `uuid1()` without `clock_seq` continued a process-wide counter, which a forked child (multiprocessing, gunicorn,
+  celery) inherited and repeated. It now picks a random clock sequence for each call, as `uuid.uuid1()` does.
 - `UUID(..., version=n)` ignored `version` when given `hex`, `fields` or `int`, and never set the variant. It now
-  matches `uuid.UUID` for every form.
-- `uuid1(clock_seq=...)` no longer fails when the system clock reads earlier than 1970.
+  matches `uuid.UUID` for every form, including its errors: `ValueError` for a version outside 1 to 8, checked
+  after the value's form.
+- `uuid1()` and `uuid_v1mc()` no longer fail when the system clock reads earlier than 1970.
 - The PyPI page now shows the README and the BSD-3-Clause licence.
 - The type hints (`fastuuid.pyi`) match the module.
 
 ### Changed
 
-- `uuid1()` without a node looks up the machine's node once per process instead of on every call: about 5 times
-  faster.
+- `uuid1()` without a node reads `uuid.getnode()` once per process instead of on every call, about 4 times faster.
+  Patching `uuid.getnode` after the first call no longer affects it.
 - Built with PyO3 0.30 and uuid 1.29. The source distribution includes `Cargo.lock`, so building it uses the
   dependency versions that were tested.

@@ -3,6 +3,7 @@
 On builds with the GIL they still pass, but cannot catch much: the GIL lets only one thread run Python at a time.
 """
 
+import os
 import sys
 import sysconfig
 from concurrent.futures import ThreadPoolExecutor
@@ -36,6 +37,16 @@ def _unique_across_threads(make):
 def test_uuid1_with_clock_seq_unique_across_threads():
     # Node and clock_seq are fixed, so only the timestamp can tell these apart.
     _unique_across_threads(lambda: fastuuid.uuid1(node=1, clock_seq=5))
+
+
+def test_uuid1_with_and_without_clock_seq_unique_across_threads():
+    # Every version 1 UUID takes its timestamp from one process-wide sequence, so mixing the two forms cannot collide
+    def either():
+        if os.urandom(1)[0] & 1:
+            return fastuuid.uuid1(node=1, clock_seq=5)
+        return fastuuid.uuid1(node=1)
+
+    _unique_across_threads(either)
 
 
 def test_uuid1_unique_across_threads():

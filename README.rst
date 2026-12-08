@@ -83,8 +83,8 @@ Differences from the uuid module
 - ``uuid3()`` and ``uuid5()`` take ``name`` as ``bytes``, not ``str``: encode first.
 - Hex strings must have hyphens in the standard places, if any: ``uuid.UUID`` drops hyphens wherever they are.
   Upper-case ``URN:UUID:`` prefixes are accepted; ``urn:uuid:`` combined with braces is not.
-- ``uuid1()`` without ``clock_seq`` takes the clock sequence from a process-wide counter that starts at a random
-  value, rather than picking a random one per call.
+- ``uuid1()`` reads ``uuid.getnode()`` once per process, so patching ``uuid.getnode`` after the first call has no
+  effect on it.
 - ``version=`` accepts 1 to 8 on every Python; ``uuid.UUID`` accepts 6 to 8 only from Python 3.14.
 - Not provided: ``is_safe``, ``clock_seq``, ``getnode()``, ``uuid6()``, ``uuid8()``, and the ``NAMESPACE_*``,
   ``NIL`` and ``MAX`` constants (use ``fastuuid.UUID(str(uuid.NAMESPACE_DNS))`` and so on).

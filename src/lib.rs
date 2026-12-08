@@ -1,7 +1,6 @@
 use pyo3::class::basic::CompareOp;
 use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyDict, PyInt, PyTuple};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -13,21 +12,14 @@ use uuid::{Builder, Timestamp, Uuid, Variant, Version};
 /// 100ns intervals between the Gregorian epoch of version 1 UUIDs (15 October 1582) and the Unix epoch.
 const GREGORIAN_TO_UNIX_TICKS: u64 = 0x01B2_1DD2_1381_4000;
 
-/// The timestamp of the last `uuid1()` given a clock_seq, in 100ns ticks since the Gregorian epoch. One per process,
-/// shared by every thread, so that no two such calls use the same timestamp.
+/// The timestamp of the last version 1 UUID, in 100ns ticks since the Gregorian epoch. One per process, shared by
+/// every thread, so that no two version 1 UUIDs from the process use the same timestamp.
 static LAST_V1_TICKS: AtomicU64 = AtomicU64::new(0);
 
-/// The node `uuid1()` uses when it is given none: Python's `uuid.getnode()`, looked up on first use. A `PyOnceLock`
-/// rather than `std::sync::OnceLock`, because filling it calls into Python: with the GIL, a thread waiting on a std
-/// lock while holding the GIL could deadlock with the thread filling it.
-static MACHINE_NODE: PyOnceLock<[u8; 6]> = PyOnceLock::new();
-
-/// The timestamp for a `uuid1()` with a caller-chosen clock_seq: the current time, or one tick after the previous
-/// such call if the clock has not moved on (or went backwards). This is the rule CPython's `uuid.uuid1()` applies to
-/// every call; here it covers only calls that pass a clock_seq. Calls without one get a fresh clock sequence from
-/// the uuid crate's shared, incrementing counter instead, which already tells same-tick UUIDs apart.
+/// The timestamp for a version 1 UUID: the current time, or one tick after the previous one if the clock has not
+/// moved on (or went backwards). The rule CPython's `uuid.uuid1()` uses.
 ///
-/// The caller fixes the clock_seq and node, so the timestamp is all that tells two such UUIDs apart. Without this,
+/// A caller may fix the clock_seq and node, leaving the timestamp as all that tells two UUIDs apart. Without this,
 /// two threads reading the clock within the same 100ns produce the same UUID, which free-threaded Python makes
 /// likely: nothing then stops the calls running at the same moment.
 fn next_v1_ticks() -> u64 {
@@ -51,6 +43,31 @@ fn next_v1_ticks() -> u64 {
     }
 }
 
+/// Make a version 1 UUID from the next timestamp. clock_seq is 14 bits; the top two bits of its field hold the
+/// variant.
+fn new_v1(clock_seq: u16, node: &[u8; 6]) -> Uuid {
+    Uuid::new_v1(
+        Timestamp::from_gregorian_time(next_v1_ticks(), clock_seq & 0x3FFF),
+        node,
+    )
+}
+
+/// Random bytes from the operating system (getrandom), as the uuid crate uses for uuid4(). Not from a user-space
+/// generator such as rand's ThreadRng: from rand 0.9 that is not reseeded after fork(), so a forked child
+/// (multiprocessing, gunicorn, celery) would repeat its parent's values.
+fn os_random<const N: usize>() -> PyResult<[u8; N]> {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes)
+        .map_err(|err| PyOSError::new_err(format!("could not get random bytes: {err}")))?;
+    Ok(bytes)
+}
+
+/// A random 14-bit clock sequence, new for every call, as CPython's `uuid.uuid1()` picks one. A process-wide counter
+/// would be copied into forked children, which would then continue the parent's sequence.
+fn random_clock_seq() -> PyResult<u16> {
+    Ok(u16::from_be_bytes(os_random::<2>()?) & 0x3FFF)
+}
+
 /// Generate a random node ID.
 /// In hope to be compliant with RFC4122, we set the multicast bit to 1.
 /// https://www.rfc-editor.org/rfc/rfc4122.html#section-4.5
@@ -58,17 +75,36 @@ fn next_v1_ticks() -> u64 {
 /// The "multicast bit" of a MAC address is defined to be "the least
 /// significant bit of the first octet". This works out to be the 41st bit
 /// counting from 1 being the least significant bit, or 1<<40.
-///
-/// The bytes come from the operating system (getrandom), as uuid4() does, not from a user-space generator such as
-/// rand's ThreadRng: from rand 0.9 that is not reseeded after fork(), so a forked child (multiprocessing, gunicorn,
-/// celery) would repeat its parent's nodes.
-#[inline]
 fn random_node_id() -> PyResult<[u8; 6]> {
-    let mut bytes = [0u8; 6];
-    getrandom::fill(&mut bytes)
-        .map_err(|err| PyOSError::new_err(format!("could not get random bytes: {err}")))?;
+    let mut bytes = os_random::<6>()?;
     bytes[0] |= 0x01; // set multicast bit
     Ok(bytes)
+}
+
+/// The machine node from Python's `uuid.getnode()`, cached for the process. 48 bits, so `u64::MAX` means not yet
+/// looked up.
+static MACHINE_NODE: AtomicU64 = AtomicU64::new(NODE_UNSET);
+const NODE_UNSET: u64 = u64::MAX;
+
+/// The node `uuid1()` uses when it is given none: `uuid.getnode()`, normally this machine's MAC address. It does not
+/// change while the process runs (CPython caches it too), so it is looked up once rather than on every call.
+///
+/// Deliberately no once-lock around the lookup: it calls into Python, which can take a while (getnode() may run
+/// `ip` or `ifconfig`), and a lock held across it would be copied into a child forked meanwhile by another thread,
+/// still taken, so the child's first uuid1() would wait forever. Threads that race here each look it up and store the
+/// same value.
+fn machine_node(py: Python) -> PyResult<[u8; 6]> {
+    let mut node = MACHINE_NODE.load(Ordering::Relaxed);
+    if node == NODE_UNSET {
+        node = PyModule::import(py, "uuid")?
+            .getattr("getnode")?
+            .call0()?
+            .extract::<u64>()?
+            & 0xFFFF_FFFF_FFFF;
+        MACHINE_NODE.store(node, Ordering::Relaxed);
+    }
+    let bytes = node.to_be_bytes();
+    Ok([bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])
 }
 
 // The freelist keeps up to 1000 freed UUID objects for reuse, which speeds up allocation with the GIL. In PyO3 a
@@ -115,22 +151,8 @@ mod fastuuid {
             bytes_le: Option<&Bound<PyBytes>>,
             fields: Option<&Bound<PyTuple>>,
             int: Option<u128>,
-            version: Option<u8>,
+            version: Option<i64>,
         ) -> PyResult<Self> {
-            let version = match version {
-                Some(1) => Ok(Some(Version::Mac)),
-                Some(2) => Ok(Some(Version::Dce)),
-                Some(3) => Ok(Some(Version::Md5)),
-                Some(4) => Ok(Some(Version::Random)),
-                Some(5) => Ok(Some(Version::Sha1)),
-                // 6 to 8 are RFC 9562's, which uuid.UUID accepts from Python 3.14
-                Some(6) => Ok(Some(Version::SortMac)),
-                Some(7) => Ok(Some(Version::SortRand)),
-                Some(8) => Ok(Some(Version::Custom)),
-                None => Ok(None),
-                _ => Err(PyErr::new::<PyValueError, &str>("illegal version number")),
-            }?;
-
             let result: PyResult<Uuid> = match (hex, bytes, bytes_le, fields, int) {
                 (Some(hex), None, None, None, None) => {
                     if let Ok(uuid) = Uuid::parse_str(hex) {
@@ -243,15 +265,29 @@ mod fastuuid {
                 )),
             };
 
-            // As uuid.UUID does: a version, whichever form the value came in, overwrites the version bits and sets
-            // the variant to RFC 4122's.
+            // As uuid.UUID does, the value's form is checked before the version: a version, whichever form the value
+            // came in, overwrites the version bits and sets the variant to RFC 4122's.
+            let result = result?;
+            let version = match version {
+                Some(1) => Some(Version::Mac),
+                Some(2) => Some(Version::Dce),
+                Some(3) => Some(Version::Md5),
+                Some(4) => Some(Version::Random),
+                Some(5) => Some(Version::Sha1),
+                // 6 to 8 are RFC 9562's, which uuid.UUID accepts from Python 3.14
+                Some(6) => Some(Version::SortMac),
+                Some(7) => Some(Version::SortRand),
+                Some(8) => Some(Version::Custom),
+                None => None,
+                Some(_) => return Err(PyErr::new::<PyValueError, &str>("illegal version number")),
+            };
             let handle = match version {
                 Some(v) => {
-                    let mut builder = Builder::from_u128(result?.as_u128());
+                    let mut builder = Builder::from_u128(result.as_u128());
                     builder.set_variant(Variant::RFC4122).set_version(v);
                     builder.into_uuid()
                 }
-                None => result?,
+                None => result,
             };
             Ok(UUID { handle })
         }
@@ -510,7 +546,7 @@ mod fastuuid {
     /// Make a version 1 UUID from the current time, a clock sequence and a node.
     ///
     /// Without `node`, uses `uuid.getnode()`: normally this machine's MAC address, which anyone seeing the UUID can
-    /// read. `uuid_v1mc()` uses a random node instead. Without `clock_seq`, takes it from a process-wide counter.
+    /// read. `uuid_v1mc()` uses a random node instead. Without `clock_seq`, picks a random one.
     #[pyfunction]
     #[pyo3(signature = (node=None, clock_seq=None))]
     fn uuid1(py: Python, node: Option<u64>, clock_seq: Option<u16>) -> PyResult<UUID> {
@@ -519,29 +555,14 @@ mod fastuuid {
                 let bytes = node.to_be_bytes();
                 [bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]]
             }
-            _ => *MACHINE_NODE.get_or_try_init(py, || -> PyResult<[u8; 6]> {
-                // Python's uuid.getnode(): this machine's MAC address, or a random 48-bit value if it has none.
-                // It does not change while the process runs (CPython caches it too), so look it up once rather
-                // than calling into Python on every uuid1().
-                let node = PyModule::import(py, "uuid")?
-                    .getattr("getnode")?
-                    .call0()?
-                    .extract::<u64>()?;
-                let bytes = node.to_be_bytes();
-                Ok([bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])
-            })?,
+            None => machine_node(py)?,
         };
-        Ok(match clock_seq {
-            Some(clock_seq) => {
-                // clock_seq is 14 bits in a version 1 UUID; the top two bits of the field hold the variant.
-                let ts = Timestamp::from_gregorian_time(next_v1_ticks(), clock_seq & 0x3FFF);
-                UUID {
-                    handle: Uuid::new_v1(ts, &node),
-                }
-            }
-            _ => UUID {
-                handle: Uuid::now_v1(&node),
-            },
+        let clock_seq = match clock_seq {
+            Some(clock_seq) => clock_seq,
+            None => random_clock_seq()?,
+        };
+        Ok(UUID {
+            handle: new_v1(clock_seq, &node),
         })
     }
 
@@ -553,7 +574,7 @@ mod fastuuid {
     #[pyfunction]
     fn uuid_v1mc() -> PyResult<UUID> {
         Ok(UUID {
-            handle: Uuid::now_v1(&random_node_id()?),
+            handle: new_v1(random_clock_seq()?, &random_node_id()?),
         })
     }
 

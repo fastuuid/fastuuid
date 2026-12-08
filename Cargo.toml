@@ -28,7 +28,7 @@ pyo3-build-config = "0.30"
 
 [dependencies.uuid]
 version = "1.23"
-features = ["v1", "v3", "v4", "v5", "v6", "v7", "v8"]
+features = ["v1", "v3", "v5", "v6"]
 
 [profile.release]
 lto = "fat"

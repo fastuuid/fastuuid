@@ -2,6 +2,9 @@
 
 import os
 import pickle
+import signal
+import threading
+import time
 
 import pytest
 
@@ -49,3 +52,50 @@ def test_child_after_fork_does_not_repeat_parent(name):
         assert parent != child
     else:
         assert set(parent).isdisjoint(child)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [fastuuid.uuid7, fastuuid.uuid4, fastuuid.uuid1, fastuuid.uuid6, lambda: fastuuid.uuid7_bulk(10)],
+    ids=["uuid7", "uuid4", "uuid1", "uuid6", "uuid7_bulk"],
+)
+def test_fork_while_other_threads_make_uuids(make):
+    # Other threads make UUIDs in bulk, without the GIL, while this one forks. Anything they hold locked at that
+    # moment stays locked in the child, so a lock on the way to making a UUID would hang the child.
+    make()  # anything looked up once (the machine's node) is looked up before forking
+    stop = threading.Event()
+
+    def churn():
+        # Large batches: long stretches without the GIL, in which this thread can fork
+        while not stop.is_set():
+            fastuuid.uuid7_bulk(50_000)
+            fastuuid.uuid4_bulk(50_000)
+
+    churners = [threading.Thread(target=churn) for _ in range(4)]
+    for thread in churners:
+        thread.start()
+    try:
+        for _ in range(50):
+            pid = os.fork()
+            if pid == 0:
+                code = 1
+                try:
+                    make()
+                    code = 0
+                finally:
+                    os._exit(code)
+            deadline = time.monotonic() + 10
+            while True:
+                done, status = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    assert os.waitstatus_to_exitcode(status) == 0
+                    break
+                if time.monotonic() > deadline:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                    pytest.fail("the forked child hung making a UUID")
+                time.sleep(0.005)
+    finally:
+        stop.set()
+        for thread in churners:
+            thread.join()

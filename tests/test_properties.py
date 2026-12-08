@@ -2,10 +2,13 @@
 uuid module, and what each generator guarantees about its arguments, its bits and its order."""
 
 import copy
+import importlib.metadata
 import pickle
 import re
 import sys
+import time
 import uuid
+import weakref
 from typing import Any, cast
 
 import pytest
@@ -160,14 +163,82 @@ def test_sorts_as_stdlib_does(values):
 
 
 @given(uuid_ints())
-def test_never_equal_to_other_types(value):
+def test_never_equal_to_values_that_are_not_uuids(value):
     u = UUID(int=value)
-    for other in (uuid.UUID(int=value), value, str(u), u.bytes, None):
+    for other in (value, str(u), u.hex, u.bytes, None):
         assert u != other
         assert not u == other  # == itself is under test, not only !=
-    for other in (uuid.UUID(int=value), value):
-        with pytest.raises(TypeError):
-            cast(Any, u) < other  # Any: the type checker rightly rejects this comparison
+    with pytest.raises(TypeError):
+        cast(Any, u) < value  # Any: the type checker rightly rejects this comparison
+
+
+# Interoperating with uuid.UUID: equal, ordered and hashed by value, as 1 and 1.0 are
+
+
+class StdlibSubclass(uuid.UUID):
+    pass
+
+
+@given(uuid_ints(), uuid_ints())
+def test_compares_with_stdlib_both_ways(a, b):
+    expected = (a < b, a <= b, a == b, a != b, a > b, a >= b)
+    f = UUID(int=a)
+    for s in (uuid.UUID(int=b), StdlibSubclass(int=b)):
+        assert (f < s, f <= s, f == s, f != s, f > s, f >= s) == expected
+        assert (s > f, s >= f, s == f, s != f, s < f, s <= f) == expected
+
+
+@given(uuid_ints())
+def test_hash_is_the_stdlib_hash(value):
+    assert hash(UUID(int=value)) == hash(uuid.UUID(int=value)) == hash(value)
+
+
+MODULUS = sys.hash_info.modulus
+HASH_EDGES = sorted(
+    {
+        0,
+        1,
+        MODULUS - 1,
+        MODULUS,
+        MODULUS + 1,
+        2 * MODULUS - 1,
+        2 * MODULUS,
+        2**64 - 1,
+        2**64,
+        2**127,
+        ALL_BITS // MODULUS * MODULUS,
+        ALL_BITS // MODULUS * MODULUS - 1,
+        ALL_BITS,
+    }
+)
+
+
+@pytest.mark.parametrize("value", HASH_EDGES)
+def test_hash_at_the_edges_of_the_modulus(value):
+    assert hash(UUID(int=value)) == hash(uuid.UUID(int=value)) == hash(value)
+
+
+def test_python_still_hashes_ints_and_uuids_as_fastuuid_assumes():
+    # fastuuid computes hash(self.int) itself, without calling Python: the value modulo sys.hash_info.modulus, the
+    # Mersenne prime 2**61 - 1 on 64-bit builds and 2**31 - 1 on 32-bit ones. Should CPython ever change how ints
+    # hash, or uuid.UUID stop hashing as its int, this fails rather than equal UUIDs of the two kinds silently
+    # hashing apart (which would break sets and dicts that mix them).
+    bits = 61 if sys.maxsize > 2**32 else 31
+    assert sys.hash_info.modulus == 2**bits - 1
+    for value in HASH_EDGES:
+        assert hash(value) == value % sys.hash_info.modulus
+        assert hash(uuid.UUID(int=value)) == hash(value)
+
+
+@given(st.lists(uuid_ints()))
+def test_mixed_sets_dicts_and_sorting(values):
+    fast = [UUID(int=value) for value in values]
+    std = [uuid.UUID(int=value) for value in values]
+    assert set(fast) == set(std)
+    assert len(set(fast) | set(std)) == len(set(values))
+    positions = {u: i for i, u in enumerate(fast)}
+    assert all(u in positions for u in std)
+    assert [u.int for u in sorted(fast + std)] == sorted(values * 2)
 
 
 # Constructor arguments
@@ -311,11 +382,11 @@ RANDOM_BITS = {
         4 << 76 | RFC_VARIANT,
     ),
     "uuid8": (lambda: [fastuuid.uuid8() for _ in range(SAMPLES)], NOT_VERSION_OR_VARIANT, 8 << 76 | RFC_VARIANT),
-    # Version 7: 48 bits of time, then a 42-bit counter that keeps UUIDs in order within a millisecond, then 32 bits
+    # Version 7: 48 bits of time, then a 16-bit counter that keeps UUIDs in order within a millisecond, then 58 bits
     # that are random every time
-    "uuid7": (lambda: [fastuuid.uuid7() for _ in range(SAMPLES)], 2**32 - 1, 7 << 76 | RFC_VARIANT),
-    "uuid7_bulk": (lambda: fastuuid.uuid7_bulk(SAMPLES), 2**32 - 1, 7 << 76 | RFC_VARIANT),
-    "uuid7_as_strings_bulk": (lambda: fastuuid.uuid7_as_strings_bulk(SAMPLES), 2**32 - 1, 7 << 76 | RFC_VARIANT),
+    "uuid7": (lambda: [fastuuid.uuid7() for _ in range(SAMPLES)], 2**58 - 1, 7 << 76 | RFC_VARIANT),
+    "uuid7_bulk": (lambda: fastuuid.uuid7_bulk(SAMPLES), 2**58 - 1, 7 << 76 | RFC_VARIANT),
+    "uuid7_as_strings_bulk": (lambda: fastuuid.uuid7_as_strings_bulk(SAMPLES), 2**58 - 1, 7 << 76 | RFC_VARIANT),
     # Version 1 and 6: a random clock sequence when none is given; uuid_v1mc() also a random node, multicast bit set
     "uuid1": (lambda: [fastuuid.uuid1(node=5) for _ in range(SAMPLES)], CLOCK_SEQ_BITS, 1 << 76 | RFC_VARIANT | 5),
     "uuid6": (lambda: [fastuuid.uuid6(node=5) for _ in range(SAMPLES)], CLOCK_SEQ_BITS, 6 << 76 | RFC_VARIANT | 5),
@@ -369,13 +440,21 @@ def test_bulk_functions(n):
     assert v7_strings == sorted(v7_strings)  # fixed-width lowercase hex sorts as the values do
 
 
-@pytest.mark.parametrize(
-    "make",
-    [fastuuid.uuid4_bulk, fastuuid.uuid4_as_strings_bulk, fastuuid.uuid7_bulk, fastuuid.uuid7_as_strings_bulk],
-)
+BULK = [fastuuid.uuid4_bulk, fastuuid.uuid4_as_strings_bulk, fastuuid.uuid7_bulk, fastuuid.uuid7_as_strings_bulk]
+
+
+@pytest.mark.parametrize("make", BULK)
 def test_bulk_negative_count(make):
     with pytest.raises(OverflowError):
         make(-1)
+
+
+@pytest.mark.parametrize("make", BULK)
+@pytest.mark.parametrize("n", [sys.maxsize // 2, sys.maxsize])  # beyond memory on 64-bit and 32-bit systems
+def test_bulk_count_too_large_is_a_memory_error(make, n):
+    # Not a crash of the whole process, as when the memory was not reserved first
+    with pytest.raises(MemoryError):
+        make(n)
 
 
 # Generators: order across calls
@@ -407,3 +486,123 @@ V7 = {
 def test_v7_from_every_function_in_one_increasing_sequence(names):
     values = _ints([made for name in names for made in V7[name]()])
     assert all(earlier < later for earlier, later in zip(values, values[1:]))
+
+
+def _v7_state(value):
+    """A version 7 UUID's millisecond and 16-bit counter, as millis << 16 | counter: the counter is rand_a's 12 bits
+    and the first 4 of rand_b."""
+    return (value >> 80) << 16 | (value >> 64 & 0xFFF) << 4 | (value >> 58 & 0xF)
+
+
+def test_uuid7_counter_follows_rfc_9562_method_1():
+    # RFC 9562 section 6.2, method 1: within a millisecond the counter goes up by one; a new millisecond starts it at
+    # a random value, below 2**15 here so that at least 32768 follow; running out carries into the millisecond.
+    states = [_v7_state(fastuuid.uuid7().int) for _ in range(20_000)]
+    for earlier, later in zip(states, states[1:]):
+        assert later > earlier
+        if later != earlier + 1:
+            assert later >> 16 > earlier >> 16
+            assert later & 0xFFFF < 2**15
+
+
+def test_uuid7_counter_starts_each_millisecond_at_random():
+    # A UUID made in a new millisecond shows its seed: random, so the counter does not reveal how many UUIDs came
+    # before, and below 2**15
+    seeds = []
+    for _ in range(200):
+        millis = time.time_ns() // 10**6
+        while time.time_ns() // 10**6 == millis:
+            pass
+        seeds.append(_v7_state(fastuuid.uuid7().int) & 0xFFFF)
+    assert all(seed < 2**15 for seed in seeds)
+    assert len(set(seeds)) > 150  # 200 draws from 32768 values repeat a few times at most
+
+
+# The rest of the uuid module's API
+
+
+@given(uuid_ints())
+def test_clock_seq_as_stdlib(value):
+    assert UUID(int=value).clock_seq == uuid.UUID(int=value).clock_seq
+
+
+def test_is_safe():
+    assert fastuuid.SafeUUID is uuid.SafeUUID
+    for made in (UUID(int=1), fastuuid.uuid1(), fastuuid.uuid4(), fastuuid.uuid7()):
+        assert made.is_safe is uuid.SafeUUID.unknown
+    for member in uuid.SafeUUID:
+        for given_as in (member, member.value):
+            u = UUID(int=1, is_safe=given_as)
+            assert u.is_safe is member
+            # Kept by copies and pickles, and ignored by equality and hashing, as by uuid.UUID
+            assert copy.copy(u).is_safe is member
+            assert copy.deepcopy(u).is_safe is member
+            for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+                assert pickle.loads(pickle.dumps(u, protocol)).is_safe is member
+            assert u == UUID(int=1)
+            assert hash(u) == hash(UUID(int=1))
+    with pytest.raises(ValueError):
+        UUID(int=1, is_safe=5)
+    with pytest.raises(TypeError):
+        cast(Any, UUID)(int=1, unknown=1)  # Any: the type checker rightly rejects the unknown keyword
+
+
+def test_constants():
+    for name in ("NAMESPACE_DNS", "NAMESPACE_URL", "NAMESPACE_OID", "NAMESPACE_X500"):
+        constant = getattr(fastuuid, name)
+        assert isinstance(constant, UUID)
+        assert constant == getattr(uuid, name)
+    assert fastuuid.NIL.int == 0
+    assert fastuuid.MAX.int == ALL_BITS
+    if sys.version_info >= (3, 14):
+        assert (fastuuid.NIL, fastuuid.MAX) == (getattr(uuid, "NIL"), getattr(uuid, "MAX"))
+    for name in ("RESERVED_NCS", "RFC_4122", "RESERVED_MICROSOFT", "RESERVED_FUTURE"):
+        assert getattr(fastuuid, name) == getattr(uuid, name)
+
+
+def test_version_attribute():
+    assert fastuuid.__version__ == importlib.metadata.version("fastuuid")
+
+
+@given(namespace=uuid_ints(), name=st.text())
+def test_name_based_take_every_namespace_and_name_stdlib_does(namespace, name):
+    encoded = name.encode()
+    for fast, std in ((fastuuid.uuid3, uuid.uuid3), (fastuuid.uuid5, uuid.uuid5)):
+        expected = std(uuid.UUID(int=namespace), name)
+        for given_namespace in (UUID(int=namespace), uuid.UUID(int=namespace)):
+            for given_name in (name, encoded, bytearray(encoded), memoryview(encoded)):
+                assert fast(given_namespace, given_name) == expected
+
+
+@pytest.mark.parametrize("make", [fastuuid.uuid3, fastuuid.uuid5])
+def test_name_based_wrong_types(make):
+    with pytest.raises(TypeError):
+        make(str(fastuuid.NAMESPACE_DNS), b"name")
+    with pytest.raises(TypeError):
+        make(fastuuid.NAMESPACE_DNS, 5)
+
+
+@given(uuid_ints())
+def test_fields_any_sequence(value):
+    fields = UUID(int=value).fields
+    assert UUID(fields=list(fields)).int == value
+    with pytest.raises(ValueError, match="fields is not a 6-tuple"):
+        UUID(fields=list(fields)[:5])
+
+
+def test_weak_references():
+    u = UUID(int=1)
+    assert weakref.ref(u)() is u
+
+
+def test_subclass_repr_names_the_subclass():
+    class Mine(UUID):
+        pass
+
+    assert repr(Mine(int=1)) == "Mine('00000000-0000-0000-0000-000000000001')"
+    assert repr(UUID(int=1)) == "UUID('00000000-0000-0000-0000-000000000001')"
+
+
+def test_unencodable_string_is_badly_formed():
+    with pytest.raises(ValueError, match="badly formed hexadecimal UUID string"):
+        UUID("\ud800" * 32)

@@ -44,11 +44,15 @@ uuid4_as_strings_bulk(10_000)  # list of 32-character hex strings, no hyphens
 
 ## API
 
-**`UUID(hex=None, bytes=None, bytes_le=None, fields=None, int=None, version=None)`**
+**`UUID(hex=None, bytes=None, bytes_le=None, fields=None, int=None, version=None, *, is_safe=SafeUUID.unknown)`**
 As `uuid.UUID`: exactly one of `hex`, `bytes`, `bytes_le`, `fields` or `int`; `version` (1 to 8) overwrites the
 version bits. Properties `hex`, `int`, `bytes`, `bytes_le`, `urn`, `fields`, `time_low`, `time_mid`,
-`time_hi_version`, `clock_seq_hi_variant`, `clock_seq_low`, `time`, `node`, `variant` and `version`. Hashable,
-orderable, copyable and picklable.
+`time_hi_version`, `clock_seq_hi_variant`, `clock_seq_low`, `clock_seq`, `time`, `node`, `variant`, `version` and
+`is_safe`. Hashable, orderable, copyable, picklable and weakly referenceable. It equals, sorts and hashes with a
+`uuid.UUID` of the same value, so the two mix in comparisons, sets and dicts.
+
+`time` follows Python 3.14 on every Python: for version 6 the 60-bit timestamp, for version 7 Unix milliseconds.
+Before 3.14, `uuid.UUID` reads both as if they were version 1.
 
 **`uuid1(node=None, clock_seq=None)`**
 Version 1: timestamp, clock sequence and node. Without `node`, the node is `uuid.getnode()`, normally this machine's
@@ -60,7 +64,8 @@ Version 1 with a random node (multicast bit set), like Postgres' `uuid_generate_
 exposing the MAC address.
 
 **`uuid3(namespace, name)`, `uuid5(namespace, name)`**
-Name-based versions 3 (MD5) and 5 (SHA-1). `namespace` is a `fastuuid.UUID`; `name` is `bytes`.
+Name-based versions 3 (MD5) and 5 (SHA-1). `namespace` is a `fastuuid.UUID` or a `uuid.UUID`; `name` is `str`
+(encoded as UTF-8) or bytes-like.
 
 **`uuid4()`, `uuid4_bulk(n)`, `uuid4_as_strings_bulk(n)`**
 Random. The bulk functions return a list of `n`, as `UUID` objects or as 32-character lowercase hex strings without
@@ -68,25 +73,33 @@ hyphens.
 
 **`uuid6(node=None, clock_seq=None)`**
 Version 6: version 1's fields with the timestamp's most significant bits first, so UUIDs sort by creation time.
-Defaults as `uuid1()`. For new designs RFC 9562 recommends version 7.
+Defaults as `uuid1()`, as `uuid.uuid6()` does: RFC 9562 prefers a random node, but allows the MAC address. For new
+designs RFC 9562 recommends version 7.
 
 **`uuid7()`, `uuid7_bulk(n)`, `uuid7_as_strings_bulk(n)`**
-Unix-time ordered, as in RFC 9562. UUIDs from one process increase in creation order, across all threads.
+Unix-time ordered, as in RFC 9562: 48 bits of milliseconds, a 16-bit counter that starts each millisecond at a
+random value (RFC 9562's method 1), and 58 random bits. UUIDs from one process increase in creation order, across
+all threads; past 32,768 in one millisecond, the timestamp runs a millisecond ahead to keep that order.
 
 **`uuid8(a=None, b=None, c=None)`**
 Version 8, RFC 9562's custom format, as `uuid.uuid8()`: `a` fills the first 48 bits, `b` the next 12 and `c` the
 last 62, each masked to its width. A block not given is random.
 
+**Constants** `NAMESPACE_DNS`, `NAMESPACE_URL`, `NAMESPACE_OID`, `NAMESPACE_X500`, `NIL`, `MAX`, the variant names
+`RESERVED_NCS`, `RFC_4122`, `RESERVED_MICROSOFT`, `RESERVED_FUTURE`, `SafeUUID` (the `uuid` module's) and
+`__version__`.
+
 All version 1 and 6 UUIDs from a process take their timestamps from one sequence that always moves forward, so no
-two share a timestamp.
+two share a timestamp. That holds within a process only. Several processes on one machine calling `uuid1()` or
+`uuid6()` without a node share the MAC address, so two of their UUIDs made in the same 100 nanoseconds differ only
+in the 14-bit random clock sequence: a 1 in 16,384 chance of being equal. That is inherent to version 1, and true of
+`uuid.uuid1()` too. Where several processes make UUIDs, prefer `uuid4()`, `uuid7()` or `uuid_v1mc()`.
 
 ## Differences from the uuid module
 
-- **Not a subclass of `uuid.UUID`.** `isinstance(u, uuid.UUID)` is `False`, and a `fastuuid.UUID` never equals a
-  `uuid.UUID` with the same value; ordering comparisons between them raise `TypeError`. Libraries that check for
-  `uuid.UUID`, such as Django's `UUIDField` and SQLAlchemy's `Uuid`, reject it. Convert where needed with
-  `uuid.UUID(int=u.int)`.
-- `uuid3()` and `uuid5()` take `name` as `bytes`, not `str`: encode first.
+- **Not a subclass of `uuid.UUID`.** `isinstance(u, uuid.UUID)` is `False`, though the two compare equal, as `1`
+  and `1.0` do. Libraries that check for `uuid.UUID`, such as Django's `UUIDField` and SQLAlchemy's `Uuid`, reject
+  it. Convert where needed with `uuid.UUID(int=u.int)`.
 - Hex strings must have hyphens in the standard places or none: `uuid.UUID` drops hyphens wherever they are. Also
   rejected: `urn:uuid:` combined with braces, and what `uuid.UUID` lets through from `int()`, such as surrounding
   spaces, a sign, underscores and non-ASCII digits. Upper-case `URN:UUID:` prefixes are accepted, which `uuid.UUID`
@@ -95,9 +108,9 @@ two share a timestamp.
   has no effect on them.
 - `uuid6()`, `uuid8()` and `version=` values 6 to 8 work on every supported Python; the `uuid` module has them only
   from Python 3.14.
-- Not provided: `is_safe`, `clock_seq`, `getnode()`, and the `NAMESPACE_*`, `NIL` and `MAX` constants (use
-  `fastuuid.UUID(str(uuid.NAMESPACE_DNS))` and so on).
-- `hash(u)` differs from the standard library's for the same value.
+- `UUID(int=...)`, `version`, a node and the fields also accept objects with `__index__` (numpy integers), which
+  `uuid.UUID` rejects; `is_safe` must be a `SafeUUID` member or value, where `uuid.UUID` stores anything.
+- Not provided: `getnode()` (use `uuid.getnode()`).
 
 ## Threads and free-threaded Python
 

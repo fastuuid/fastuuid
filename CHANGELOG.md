@@ -18,6 +18,12 @@ Notable changes in each release, newest first. Releases before 0.15.0 are descri
 - Wheels for armv7 Linux and Windows on Arm.
 - `UUID(..., version=n)` accepts versions 6, 7 and 8, as `uuid.UUID` does from Python 3.14.
 - `uuid6()` and `uuid8()`, as in the `uuid` module from Python 3.14, on every supported Python.
+- The rest of the `uuid` module's API: the `clock_seq` and `is_safe` properties, `UUID(..., is_safe=...)`, the
+  `NAMESPACE_*`, `NIL` and `MAX` constants, the variant names, `SafeUUID`, and `fastuuid.__version__`.
+- `uuid3()` and `uuid5()` take a `str` name (encoded as UTF-8, as the `uuid` module does) or any bytes-like name,
+  and a `uuid.UUID` as the namespace.
+- `UUID(fields=...)` takes any sequence of six ints, not only a tuple. UUIDs support weak references, and a
+  subclass's repr names the subclass.
 - Docstrings for every function, and a README covering the API and how fastuuid differs from the `uuid` module.
 
 ### Fixed
@@ -40,11 +46,24 @@ Notable changes in each release, newest first. Releases before 0.15.0 are descri
 - `UUID("{...}")` with the 32 digits inside braces but no hyphens is accepted, as `uuid.UUID` accepts it.
 - `UUID` objects can be pickled with protocols 0 and 1 too. Pickles made by earlier versions still load, and the
   ones made now load in earlier versions.
+- A bulk function asked for more UUIDs than memory can hold crashed the process, or raised `PanicException`, which
+  `except Exception` does not catch. It now raises `MemoryError`.
+- `uuid4()` and `uuid7()` raised `PanicException` if the OS could not supply random bytes, and `uuid7()` if the clock
+  read earlier than 1970. Random failures now raise `OSError`, and `uuid7()` works with any clock.
+- A string with a lone surrogate gave `UnicodeEncodeError`; it now gives the usual "badly formed hexadecimal UUID
+  string" `ValueError`.
 - The PyPI page now shows the README and the BSD-3-Clause licence.
 - The type hints (`fastuuid.pyi`) match the module.
 
 ### Changed
 
+- A `fastuuid.UUID` now equals, sorts and hashes with a `uuid.UUID` of the same value, so the two mix in sets, dicts
+  and sorting. `hash(u)` is now `hash(u.int)`, as for `uuid.UUID`.
+- `uuid7()` no longer takes a lock: one atomic holds the millisecond and a 16-bit counter (RFC 9562 section 6.2,
+  method 1), and the rest is random from the OS. Threads on free-threaded Python no longer wait on each other, and a
+  child forked while another thread was making UUIDs can no longer hang on its first `uuid7()`.
+- The bulk functions fetch random bytes from the OS in batches instead of once per UUID: `uuid4_bulk()` is about 40%
+  faster with the GIL and 3 times faster on free-threaded Python.
 - `uuid1()` without a node reads `uuid.getnode()` once per process instead of on every call, about 4 times faster.
   Patching `uuid.getnode` after the first call no longer affects it.
 - Built with PyO3 0.30 and uuid 1.29. The source distribution includes `Cargo.lock`, so building it uses the

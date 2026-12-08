@@ -123,6 +123,10 @@ mod fastuuid {
                 Some(3) => Ok(Some(Version::Md5)),
                 Some(4) => Ok(Some(Version::Random)),
                 Some(5) => Ok(Some(Version::Sha1)),
+                // 6 to 8 are RFC 9562's, which uuid.UUID accepts from Python 3.14
+                Some(6) => Ok(Some(Version::SortMac)),
+                Some(7) => Ok(Some(Version::SortRand)),
+                Some(8) => Ok(Some(Version::Custom)),
                 None => Ok(None),
                 _ => Err(PyErr::new::<PyValueError, &str>("illegal version number")),
             }?;

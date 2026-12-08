@@ -46,7 +46,7 @@ def test_bad_bytes_le(bad_bytes):
         UUID(bytes_le=bad_bytes)
 
 
-@given(expected=uuids(), bad_version=integers(min_value=6, max_value=20))
+@given(expected=uuids(), bad_version=integers(min_value=9, max_value=20))
 def test_bad_version(expected, bad_version):
     with pytest.raises(ValueError, match="illegal version number"):
         UUID(str(expected), version=bad_version)
@@ -432,7 +432,11 @@ def test_uuid1_default_node_is_getnode():
     assert uuid1().node == uuid1().node
 
 
-@given(slow_uuid=uuids(), version=integers(min_value=1, max_value=5))
+# uuid.UUID accepts versions 6 to 8 (RFC 9562) from Python 3.14; fastuuid accepts them on every Python
+STDLIB_MAX_VERSION = 8 if sys.version_info >= (3, 14) else 5
+
+
+@given(slow_uuid=uuids(), version=integers(min_value=1, max_value=STDLIB_MAX_VERSION))
 def test_version_argument_matches_stdlib(slow_uuid, version):
     # version= overwrites the version bits and sets the RFC 4122 variant, whichever form the value is given in
     expected = uuid.UUID(int=slow_uuid.int, version=version)
@@ -447,3 +451,10 @@ def test_version_argument_matches_stdlib(slow_uuid, version):
         assert str(fast_uuid) == str(expected), kwargs
         assert fast_uuid.version == expected.version
         assert fast_uuid.variant == expected.variant
+
+
+@given(slow_uuid=uuids(), version=integers(min_value=6, max_value=8))
+def test_rfc_9562_versions(slow_uuid, version):
+    fast_uuid = UUID(int=slow_uuid.int, version=version)
+    assert fast_uuid.version == version
+    assert fast_uuid.variant == "specified in RFC 4122"

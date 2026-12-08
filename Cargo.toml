@@ -4,7 +4,12 @@ version = "0.15.0"
 authors = ["Omer Katz <omer.drow@gmail.com>"]
 license = "BSD-3-Clause"
 description = "Python bindings to Rust's UUID library."
-edition = "2021"
+edition = "2024"
+# uuid 1.29 needs 1.89; stated so a source build with an older Rust fails with a clear message
+rust-version = "1.89"
+repository = "https://github.com/fastuuid/fastuuid"
+# Published to PyPI by maturin, never to crates.io
+publish = false
 
 [lib]
 name = "fastuuid"
@@ -25,3 +30,4 @@ features = ["v1", "v3", "v4", "v5", "v7"]
 lto = "fat"
 codegen-units = 1
 opt-level = 3
+strip = true

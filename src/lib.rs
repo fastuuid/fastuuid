@@ -1,7 +1,3 @@
-extern crate pyo3;
-extern crate rand;
-extern crate uuid;
-
 use pyo3::class::basic::CompareOp;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;

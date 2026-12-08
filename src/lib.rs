@@ -1,6 +1,7 @@
 use pyo3::class::basic::CompareOp;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyDict, PyInt, PyTuple};
 use rand::random;
 use std::collections::hash_map::DefaultHasher;
@@ -17,17 +18,28 @@ const GREGORIAN_TO_UNIX_TICKS: u64 = 0x01B2_1DD2_1381_4000;
 /// shared by every thread, so that no two such calls use the same timestamp.
 static LAST_V1_TICKS: AtomicU64 = AtomicU64::new(0);
 
+/// The node `uuid1()` uses when it is given none: Python's `uuid.getnode()`, looked up on first use. A `PyOnceLock`
+/// rather than `std::sync::OnceLock`, because filling it calls into Python: with the GIL, a thread waiting on a std
+/// lock while holding the GIL could deadlock with the thread filling it.
+static MACHINE_NODE: PyOnceLock<[u8; 6]> = PyOnceLock::new();
+
 /// The timestamp for a `uuid1()` with a caller-chosen clock_seq: the current time, or one tick after the previous
-/// such call if the clock has not moved on (or went backwards). The same rule as CPython's `uuid.uuid1()`.
+/// such call if the clock has not moved on (or went backwards). This is the rule CPython's `uuid.uuid1()` applies to
+/// every call; here it covers only calls that pass a clock_seq. Calls without one get a fresh clock sequence from
+/// the uuid crate's shared, incrementing counter instead, which already tells same-tick UUIDs apart.
 ///
 /// The caller fixes the clock_seq and node, so the timestamp is all that tells two such UUIDs apart. Without this,
 /// two threads reading the clock within the same 100ns produce the same UUID, which free-threaded Python makes
 /// likely: nothing then stops the calls running at the same moment.
 fn next_v1_ticks() -> u64 {
-    let since_unix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock is before 1970");
-    let now = (since_unix.as_nanos() / 100) as u64 + GREGORIAN_TO_UNIX_TICKS;
+    // A clock set before 1970 is still well after the Gregorian epoch of 1582, so count back from the offset rather
+    // than failing: CPython's uuid1() works there too.
+    let now = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(after) => GREGORIAN_TO_UNIX_TICKS + (after.as_nanos() / 100) as u64,
+        Err(before) => {
+            GREGORIAN_TO_UNIX_TICKS.saturating_sub((before.duration().as_nanos() / 100) as u64)
+        }
+    };
     // Compare-and-swap loop: if another thread moved LAST_V1_TICKS since we read it, read again and retry, so each
     // call gets its own tick.
     let mut last = LAST_V1_TICKS.load(Ordering::Acquire);
@@ -494,14 +506,17 @@ mod fastuuid {
                 let bytes = node.to_be_bytes();
                 [bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]]
             }
-            _ => {
-                // TODO: use a native implementation of getnode() instead of calling Python.
-                // This is already quite fast, since the value is cached in Python.
-                let py_uuid = PyModule::import(py, "uuid")?;
-                let node = py_uuid.getattr("getnode")?.call0()?.extract::<u64>()?;
+            _ => *MACHINE_NODE.get_or_try_init(py, || -> PyResult<[u8; 6]> {
+                // Python's uuid.getnode(): this machine's MAC address, or a random 48-bit value if it has none.
+                // It does not change while the process runs (CPython caches it too), so look it up once rather
+                // than calling into Python on every uuid1().
+                let node = PyModule::import(py, "uuid")?
+                    .getattr("getnode")?
+                    .call0()?
+                    .extract::<u64>()?;
                 let bytes = node.to_be_bytes();
-                [bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]]
-            }
+                Ok([bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])
+            })?,
         };
         Ok(match clock_seq {
             Some(clock_seq) => {

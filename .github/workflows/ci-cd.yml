@@ -142,14 +142,9 @@ jobs:
           merge-multiple: true
       - name: Display files to publish
         run: ls -R dist
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.14'
+      - uses: astral-sh/setup-uv@v6
       - name: Publish to PyPI
+        # --check-url skips files PyPI already has, so rerunning this job after a partial upload finishes the release
         env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          python -m pip install --upgrade pip
-          pip install twine
-          twine upload dist/*
+          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        run: uv publish --check-url https://pypi.org/simple/ dist/*

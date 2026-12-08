@@ -424,3 +424,9 @@ def test_copying(slow_uuid):
     other_deep = copy.deepcopy(fast_uuid)
     assert other_deep == fast_uuid
     assert other_deep is not fast_uuid
+
+
+def test_uuid1_default_node_is_getnode():
+    # Without a node, uuid1() uses this machine's node, as uuid.uuid1() does
+    assert uuid1().node == uuid.getnode()
+    assert uuid1().node == uuid1().node

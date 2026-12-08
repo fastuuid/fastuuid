@@ -29,7 +29,11 @@ maintainers = [
   {name = "Omer Katz", email = "omer.drow@gmail.com"}
 ]
 requires-python = ">=3.11"
-urls = { homepage = "https://github.com/fastuuid/fastuuid" }
+
+[project.urls]
+Homepage = "https://github.com/fastuuid/fastuuid"
+Changelog = "https://github.com/fastuuid/fastuuid/blob/master/CHANGELOG.md"
+Issues = "https://github.com/fastuuid/fastuuid/issues"
 
 [dependency-groups]
 dev = [

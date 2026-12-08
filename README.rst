@@ -85,6 +85,7 @@ Differences from the uuid module
   Upper-case ``URN:UUID:`` prefixes are accepted; ``urn:uuid:`` combined with braces is not.
 - ``uuid1()`` without ``clock_seq`` takes the clock sequence from a process-wide counter that starts at a random
   value, rather than picking a random one per call.
+- ``version=`` accepts 1 to 8 on every Python; ``uuid.UUID`` accepts 6 to 8 only from Python 3.14.
 - Not provided: ``is_safe``, ``clock_seq``, ``getnode()``, ``uuid6()``, ``uuid8()``, and the ``NAMESPACE_*``,
   ``NIL`` and ``MAX`` constants (use ``fastuuid.UUID(str(uuid.NAMESPACE_DNS))`` and so on).
 - ``hash(u)`` differs from the standard library's for the same value.
@@ -95,6 +96,9 @@ Threads and free-threaded Python
 All functions are safe to call from many threads at once. On the free-threaded builds (``python3.14t``,
 ``python3.15t``) fastuuid runs without the GIL, so calls on different threads run in parallel. The bulk
 functions release the GIL on the standard builds while they generate.
+
+Random values come from the operating system, so a process forked by ``multiprocessing``, gunicorn or celery
+does not repeat its parent's UUIDs.
 
 Performance
 -----------
@@ -153,7 +157,9 @@ Releasing
 ---------
 
 1. Update dependencies if due: ``cargo update`` and ``uv lock --upgrade``, then run the checks above.
-2. Set the new version in ``Cargo.toml`` (the package takes its version from there) and merge to ``master``.
+2. Set the new version in ``Cargo.toml`` (the package takes its version from there), give its ``CHANGELOG.md``
+   section the release date, and merge to ``master``. Note changes in ``CHANGELOG.md`` as they are merged, under
+   the next version.
 3. Tag the merge commit with the bare version number, for example ``0.15.0``, and push the tag. CI builds every
    wheel and the sdist, and publishes them to PyPI once all of them have built.
-4. Write the GitHub release notes, calling out dropped Python versions or platforms.
+4. Create the GitHub release for the tag, with that version's ``CHANGELOG.md`` section as its notes.

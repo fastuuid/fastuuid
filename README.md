@@ -26,19 +26,20 @@ and universal2) and Windows (x64, x86 and Arm64). Elsewhere pip builds from sour
 from fastuuid import UUID, uuid4, uuid7, uuid5
 
 u = uuid4()
-str(u)                          # '9b1c6e0a-...'
+str(u)  # '9b1c6e0a-...'
 u.hex, u.int, u.bytes, u.version
 
 UUID("12345678-1234-5678-1234-567812345678")
 UUID(int=0x12345678123456781234567812345678)
 
-uuid7()                         # time-ordered: sorts by creation time
+uuid7()  # time-ordered: sorts by creation time
 uuid5(UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8"), b"example.org")  # name as bytes
 
 # Many at once: generated without holding the GIL
 from fastuuid import uuid4_bulk, uuid4_as_strings_bulk
-uuid4_bulk(10_000)              # list of UUID
-uuid4_as_strings_bulk(10_000)   # list of 32-character hex strings, no hyphens
+
+uuid4_bulk(10_000)  # list of UUID
+uuid4_as_strings_bulk(10_000)  # list of 32-character hex strings, no hyphens
 ```
 
 ## API

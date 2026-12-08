@@ -525,3 +525,77 @@ def test_uuid8_random_blocks():
     made = {uuid8() for _ in range(1000)}
     assert len(made) == 1000
     assert all(u.version == 8 for u in made)
+
+
+# The generators against the standard library. Name-based versions are deterministic, so must match exactly;
+# time-based and random ones are compared field by field, decoded by uuid.UUID.
+
+GREGORIAN_OFFSET = 0x01B21DD213814000  # 100ns ticks from 15 October 1582 to the Unix epoch
+
+
+def _gregorian_now():
+    return time.time_ns() // 100 + GREGORIAN_OFFSET
+
+
+@given(namespace=uuids(), name=text())
+def test_uuid3_uuid5_match_stdlib(namespace, name):
+    fast_namespace = UUID(str(namespace))
+    assert str(uuid3(fast_namespace, name.encode())) == str(uuid.uuid3(namespace, name))
+    assert str(uuid5(fast_namespace, name.encode())) == str(uuid.uuid5(namespace, name))
+
+
+def test_rfc_9562_name_based_vectors():
+    # RFC 9562 appendix A.2 and A.4: namespace DNS, name "www.example.com"
+    dns = UUID(str(uuid.NAMESPACE_DNS))
+    assert str(uuid3(dns, b"www.example.com")) == "5df41881-3aed-3515-88a7-2f4a814cf09e"
+    assert str(uuid5(dns, b"www.example.com")) == "2ed6657d-e927-568b-95e1-2665a8aea6a2"
+
+
+# A second's slack either side: time.time_ns() is coarse on some systems (Windows before Python 3.13)
+SLACK_TICKS = 10**7
+
+
+@pytest.mark.parametrize("make", [lambda: uuid1(node=0x1234_5678_9ABC, clock_seq=0x2ABC), uuid1, uuid_v1mc])
+def test_v1_fields_decoded_by_stdlib(make):
+    before = _gregorian_now()
+    made = [make() for _ in range(1000)]
+    after = _gregorian_now()
+    decoded = [uuid.UUID(str(u)) for u in made]
+    assert all(d.version == 1 and d.variant == uuid.RFC_4122 for d in decoded)
+    times = [d.time for d in decoded]
+    assert times == sorted(set(times))  # strictly increasing, as uuid.uuid1() makes them
+    assert before - SLACK_TICKS <= times[0] and times[-1] <= after + SLACK_TICKS + len(made)
+
+
+def test_uuid1_given_fields_decoded_by_stdlib():
+    decoded = uuid.UUID(str(uuid1(node=0x1234_5678_9ABC, clock_seq=0x2ABC)))
+    assert decoded.node == 0x1234_5678_9ABC
+    assert decoded.clock_seq == 0x2ABC
+
+
+def test_uuid_v1mc_node_is_multicast():
+    # RFC 9562 section 6.10: a random node has the multicast bit (least significant bit of the first octet) set
+    assert all(uuid.UUID(str(uuid_v1mc())).node >> 40 & 1 for _ in range(1000))
+
+
+def test_uuid7_fields_decoded_by_stdlib():
+    before = time.time_ns() // 10**6
+    made = [uuid7() for _ in range(1000)]
+    after = time.time_ns() // 10**6
+    decoded = [uuid.UUID(str(u)) for u in made]
+    assert all(d.version == 7 and d.variant == uuid.RFC_4122 for d in decoded)
+    millis = [d.int >> 80 for d in decoded]  # unix_ts_ms, the first 48 bits
+    assert before - 1000 <= millis[0] and millis[-1] <= after + 1000
+    assert [d.int for d in decoded] == sorted({d.int for d in decoded})  # unique and in creation order
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="uuid.uuid7() is new in Python 3.14")
+def test_uuid7_sorts_with_stdlib():
+    # Made in turn by each, a millisecond apart, the two sort together by creation time
+    made = []
+    for _ in range(5):
+        made.append(uuid7().int)
+        time.sleep(0.002)
+        made.append(getattr(uuid, "uuid7")().int)  # getattr: ty checks against Python 3.11
+        time.sleep(0.002)
+    assert made == sorted(made)

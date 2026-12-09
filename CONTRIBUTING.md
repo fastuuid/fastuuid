@@ -23,8 +23,8 @@ cargo test                                   # Rust unit tests; PYO3_PYTHON=path
 ### Every Python, as CI does
 
 [nox](https://nox.thea.codes/) runs the sessions in `noxfile.py`, the same ones CI runs: the tests on each supported
-Python (3.11 to 3.15, and 3.14t and 3.15t without the GIL), ruff and ty, and the Rust checks built with and without
-the GIL. Each Python gets its own environment under `.nox/`, so switching between them rebuilds nothing; uv
+Python (3.11 to 3.15, and 3.14t and 3.15t without the GIL), ruff, ty for each Python version, and the Rust checks
+built with and without the GIL. Each Python gets its own environment under `.nox/`, so switching between them rebuilds nothing; uv
 installs any Python that is missing. nox comes from its own dependency group, so running it does not build fastuuid into `.venv`:
 
 ```bash

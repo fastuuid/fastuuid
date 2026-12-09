@@ -4,7 +4,7 @@ For one Python, `uv run pytest` in the project's `.venv` is quicker; nox is for 
 environment under `.nox/`, kept between runs with `-r`. CONTRIBUTING.md has the details; `just --list` the shortcuts.
 
 - `tests-3.11` ... `tests-3.15t`: pytest, passing on any arguments after `--` (`nox -s tests-3.11 -- -k pickle`)
-- `lint`: ruff and ty
+- `lint`: ruff, and ty for each Python version
 - `rust(gil)`, `rust(free-threaded)`: rustfmt, clippy and the Rust unit tests, built against a Python with and one
   without the GIL, as the code differs between them
 """
@@ -57,9 +57,13 @@ def lint(session: nox.Session) -> None:
         f"--python={_uv_python(session, LINT_PYTHON)}",
         env={"UV_PROJECT_ENVIRONMENT": session.virtualenv.location},
     )
+    # ruff checks against `requires-python`, whichever Python runs it. ty checks against one Python version, by
+    # default the environment's, and the standard library differs between versions (uuid.uuid7 from 3.14), so it
+    # checks each; the types do not differ without the GIL.
     session.run("ruff", "format", "--check", ".")
     session.run("ruff", "check", ".")
-    session.run("ty", "check")
+    for version in dict.fromkeys(python.removesuffix("t") for python in PYTHONS):
+        session.run("ty", "check", "--python-version", version)
 
 
 @nox.session(venv_backend="none")

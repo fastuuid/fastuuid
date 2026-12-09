@@ -43,7 +43,7 @@ bench *args:
 qa:
     {{nox}}
 
-# ruff and ty
+# ruff, and ty for each Python version
 [group('qa')]
 lint:
     {{nox}} -s lint

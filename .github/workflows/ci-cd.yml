@@ -25,14 +25,18 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
+      - name: Rust lints, free-threaded
+        # Parts of the code differ without the GIL (`Py_GIL_DISABLED`), so lint them against a free-threaded Python too.
+        # Clippy does not link the test binary, so uv's Python serves.
+        run: |
+          uv python install 3.14t
+          PYO3_PYTHON="$(uv python find 3.14t)" cargo clippy --locked --all-targets -- -D warnings
       - name: Rust unit tests
         # The version 7 and version 1 sequences driven with chosen clocks: counter overflow, clocks going back, limits
         run: cargo test --locked
       - name: Python format, lints and types
-        run: |
-          uv run --locked --python 3.14 ruff format --check .
-          uv run --locked --python 3.14 ruff check .
-          uv run --locked --python 3.14 ty check
+        # The `lint` session in noxfile.py, which runs the same checks locally
+        run: uv run --locked --only-group nox nox -s lint
 
   test:
     runs-on: ${{ matrix.os }}
@@ -59,13 +63,9 @@ jobs:
         # A plain '3.14' installs the standard (GIL) build; '3.14t' the free-threaded one
         run: uv python install ${{ matrix.python-version }}
       - name: Run tests
-        # uv builds the extension with maturin (the build backend) and installs it with the dev dependency group.
-        # A plain '3.14' request can be answered by a free-threaded 3.14 if one is installed, so ask for the GIL
-        # build ('3.14+gil') unless the leg is a free-threaded one. uv never downloads for a '+gil' request, hence
-        # the install step.
-        run: >-
-          uv run --locked --python ${{ endsWith(matrix.python-version, 't') && matrix.python-version || format('{0}+gil', matrix.python-version) }}
-          pytest -vv
+        # The `tests` session in noxfile.py for this Python, which runs the same tests locally: it builds the
+        # extension with maturin (the build backend) and installs it with the dev dependency group.
+        run: uv run --locked --only-group nox nox -s tests-${{ matrix.python-version }} -- -vv
 
   build:
     needs: [lint, test]

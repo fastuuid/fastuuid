@@ -3,6 +3,10 @@
 Every pull request is tested on Linux, macOS and Windows, and the wheels are built for every platform. PRs are
 welcome.
 
+To keep pull request runs quick, they build the wheels for Python 3.11, 3.15 and 3.15t only. Pushes to `master` and
+release tags build them for every Python; to do the same for a branch, which never publishes anything, run
+`gh workflow run ci-cd.yml --ref <branch>` or use "Run workflow" on the repository's Actions tab.
+
 Development needs Rust and [uv](https://docs.astral.sh/uv/). [just](https://just.systems/) is optional: its recipes
 are shortcuts for the commands below (`just --list`).
 

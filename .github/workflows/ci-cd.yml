@@ -19,7 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
+      # setup-uv publishes no major tags since v8, only immutable releases: pin one and bump it by hand
+      - uses: astral-sh/setup-uv@v10.4.2
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v6
         # The Python PyO3 builds against. `cargo test` links the test binary with libpython, which this one ships as a
@@ -54,8 +55,8 @@ jobs:
         # capacity, and a job left waiting for one is cancelled, which blocks every wheel build.
         os: [ubuntu-latest, windows-latest, macos-15, windows-11-arm]
         python-version: ['3.11', '3.12', '3.13', '3.14', '3.14t', '3.15', '3.15t']
-        # Test macOS on the oldest and newest Pythons and the free-threaded builds only, for the same reason; the
-        # versions between run on the other systems.
+        # Test macOS on the oldest Python and the newest free-threaded build only, for the same reason: even four
+        # macOS jobs were sometimes left waiting until cancelled. The versions between run on the other systems.
         exclude:
           - os: macos-15
             python-version: '3.12'
@@ -63,9 +64,13 @@ jobs:
             python-version: '3.13'
           - os: macos-15
             python-version: '3.14'
+          - os: macos-15
+            python-version: '3.14t'
+          - os: macos-15
+            python-version: '3.15'
     steps:
       - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
       - uses: Swatinem/rust-cache@v2
         # The compiled dependencies, PyO3 among them, which is built for one Python: a cache per system and Python
         with:
@@ -144,7 +149,7 @@ jobs:
         run: |
           python -m pip install fastuuid --no-index --find-links target/wheels --force-reinstall
           python scripts/wheel_check.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.conf.os }}-${{ matrix.conf.target-triple }}-${{ matrix.conf.target }}-${{ matrix.python-version }}
           path: target/wheels/*.whl
@@ -165,7 +170,7 @@ jobs:
           command: sdist
       - name: Display structure of built files
         run: ls -R target/wheels
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sdist
           path: target/wheels/*.tar.gz
@@ -177,13 +182,13 @@ jobs:
     if: github.event_name == 'push' && contains(github.ref, '.')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
       - name: Display files to publish
         run: ls -R dist
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Publish to PyPI
         # --check-url skips files PyPI already has, so rerunning this job after a partial upload finishes the release
         env:

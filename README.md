@@ -22,6 +22,10 @@ Wheels are published for Linux (x86-64, aarch64 and armv7 with glibc or musl 1.2
 Rust 1.89 or newer; [open an issue](https://github.com/fastuuid/fastuuid/issues) to ask for wheels for another
 platform.
 
+conda users can install it from conda-forge, `conda install -c conda-forge fastuuid`. That package is maintained by
+the conda-forge community in its own [feedstock](https://github.com/conda-forge/fastuuid-feedstock), not by this
+project, and may arrive some time after a release on PyPI.
+
 ## Usage
 
 ```python

@@ -51,24 +51,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-15, not macos-latest: the macOS 26 Apple Silicon runners that macos-latest now means are short of
-        # capacity, and a job left waiting for one is cancelled, which blocks every wheel build.
-        os: [ubuntu-latest, windows-latest, macos-15, windows-11-arm]
+        os: [ubuntu-latest, windows-latest, windows-11-arm]
         python-version: ['3.11', '3.12', '3.13', '3.14', '3.14t', '3.15', '3.15t']
-        # Test macOS on the oldest Python and the newest free-threaded build only, for the same reason: even four
-        # macOS jobs were sometimes left waiting until cancelled. The versions between run on the other systems.
-        exclude:
-          - os: macos-15
-            python-version: '3.12'
-          - os: macos-15
-            python-version: '3.13'
-          - os: macos-15
-            python-version: '3.14'
-          - os: macos-15
-            python-version: '3.14t'
-          - os: macos-15
-            python-version: '3.15'
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
       - uses: Swatinem/rust-cache@v2
@@ -82,6 +67,19 @@ jobs:
         # The `tests` session in noxfile.py for this Python, which runs the same tests locally: it builds the
         # extension with maturin (the build backend) and installs it with the dev dependency group.
         run: uv run --locked --only-group nox nox -s tests-${{ matrix.python-version }} -- -vv
+
+  test-macos:
+    # The same tests on macOS, as a job of their own that the wheel builds do not wait for: GitHub is short of
+    # macOS arm64 runners, and a job left waiting for one is cancelled after about 15 minutes. Only the PyPI publish
+    # waits for it, so a release is still tested on macOS, and a cancelled job can be rerun on its own.
+    # macos-15, not macos-latest, whose macOS 26 runners were shorter still. The oldest Python and the newest
+    # free-threaded build only: the versions between run on the other systems.
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.15t']
+    steps: *test-steps
 
   build:
     needs: [lint, test]
@@ -177,8 +175,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    # One upload after every build has passed, so a failed build cannot leave a release half on PyPI
-    needs: [build, build-sdist]
+    # One upload after every build has passed, so a failed build cannot leave a release half on PyPI, and after the
+    # macOS tests, which the builds do not wait for
+    needs: [build, build-sdist, test-macos]
     if: github.event_name == 'push' && contains(github.ref, '.')
     runs-on: ubuntu-latest
     steps:

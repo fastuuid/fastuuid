@@ -18,11 +18,11 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # setup-uv publishes no major tags since v8, only immutable releases: pin one and bump it by hand
       - uses: astral-sh/setup-uv@v10.4.2
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         # The Python PyO3 builds against. `cargo test` links the test binary with libpython, which this one ships as a
         # shared library; the system Python may not.
         with:
@@ -69,7 +69,7 @@ jobs:
           - os: macos-15
             python-version: '3.15'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
       - uses: Swatinem/rust-cache@v2
         # The compiled dependencies, PyO3 among them, which is built for one Python: a cache per system and Python
@@ -112,8 +112,8 @@ jobs:
           - { os: windows-latest, target: i686,    target-triple: i686-pc-windows-msvc,    python-architecture: x86,   auditwheel: check }
           - { os: windows-11-arm, target: aarch64, target-triple: aarch64-pc-windows-msvc, python-architecture: arm64, auditwheel: check }
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           architecture: ${{ matrix.conf.python-architecture }}
@@ -159,8 +159,8 @@ jobs:
     needs: [lint, test]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
       - name: Build sdist

@@ -60,16 +60,18 @@ def test_child_after_fork_does_not_repeat_parent(name):
     ids=["uuid7", "uuid4", "uuid1", "uuid6", "uuid7_bulk"],
 )
 def test_fork_while_other_threads_make_uuids(make):
-    # Other threads make UUIDs in bulk, without the GIL, while this one forks. Anything they hold locked at that
-    # moment stays locked in the child, so a lock on the way to making a UUID would hang the child.
+    # Other threads make UUIDs in bulk while this one forks. Anything they hold locked at that moment stays locked in
+    # the child, so a lock on the way to making a UUID would hang the child.
     make()  # anything looked up once (the machine's node) is looked up before forking
     stop = threading.Event()
 
     def churn():
-        # Large batches: they release the GIL for each chunk of random bytes, when this thread can fork
+        # Batches of two chunks of random bytes. Free-threaded Python fetches each chunk with the thread detached, so
+        # this thread can fork mid-call; with the GIL, a call holds it throughout, and small batches let this thread
+        # take it to fork without waiting long.
         while not stop.is_set():
-            fastuuid.uuid7_bulk(50_000)
-            fastuuid.uuid4_bulk(50_000)
+            fastuuid.uuid7_bulk(2_000)
+            fastuuid.uuid4_bulk(2_000)
 
     churners = [threading.Thread(target=churn) for _ in range(4)]
     for thread in churners:

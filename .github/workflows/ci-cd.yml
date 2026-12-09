@@ -68,8 +68,9 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
       - name: Run tests
         # The `tests` session in noxfile.py for this Python, which runs the same tests locally: it builds the
-        # extension with maturin (the build backend) and installs it with the dev dependency group.
-        run: uv run --locked --only-group nox nox -s tests-${{ matrix.python-version }} -- -vv
+        # extension with maturin (the build backend) and installs it with the dev dependency group. The benchmarks
+        # run once each, as plain tests: timings on shared runners mean nothing, and measuring takes 20 seconds.
+        run: uv run --locked --only-group nox nox -s tests-${{ matrix.python-version }} -- -vv --benchmark-disable
 
   test-macos:
     # The same tests on macOS, as a job of their own that the wheel builds do not wait for: GitHub is short of

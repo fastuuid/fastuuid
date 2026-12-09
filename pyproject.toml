@@ -1,32 +1,26 @@
 [build-system]
-requires = ["maturin>=1.0,<2.0"]
+requires = ["maturin>=1.9.4,<2.0"]
 build-backend = "maturin"
-
-[tool.black]
-line-length = 120
-
-[tool.isort]
-profile = "black"
-multi_line_output = 3
 
 [project]
 name = "fastuuid"
-description = "Python bindings to Rust's UUID library."
+description = "A fast drop-in alternative to Python's uuid module, written in Rust."
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 dynamic = ["version"]
 classifiers = [
   "Development Status :: 4 - Beta",
-  "License :: OSI Approved :: BSD License",
   "Programming Language :: Rust",
   "Programming Language :: Python",
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.8",
-  "Programming Language :: Python :: 3.9",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+  "Programming Language :: Python :: Free Threading :: 3 - Stable",
   "Programming Language :: Python :: Implementation :: CPython",
   "Topic :: Software Development :: Libraries",
   "Topic :: Software Development :: Libraries :: Python Modules"
@@ -34,5 +28,44 @@ classifiers = [
 maintainers = [
   {name = "Omer Katz", email = "omer.drow@gmail.com"}
 ]
-requires-python = ">=3.8"
-urls = { homepage = "https://github.com/thedrow/fastuuid/" }
+requires-python = ">=3.11"
+
+[project.urls]
+Homepage = "https://github.com/fastuuid/fastuuid"
+Changelog = "https://github.com/fastuuid/fastuuid/blob/master/CHANGELOG.md"
+Issues = "https://github.com/fastuuid/fastuuid/issues"
+
+[dependency-groups]
+# Capped at the next major version, so that `uv lock --upgrade` takes no breaking release unseen. For 0.x
+# packages the minor version is the breaking one, as ruff's versioning policy says of its own.
+dev = [
+  "hypothesis>=6.170,<7",
+  "pytest>=9.2,<10",
+  "pytest-benchmark>=5.3,<6",
+  "uuid7>=0.1,<0.2",
+  "ruff>=0.17,<0.18",
+  "ty>=1.3,<2",
+  { include-group = "nox" },
+]
+# nox on its own, to run the sessions in noxfile.py without building fastuuid into the project's .venv:
+# `uv run --only-group nox nox`. Calendar-versioned, so there is no major version to cap at.
+nox = ["nox>=2026.10"]
+
+[tool.uv]
+# fastuuid is a Rust extension: rebuild it when the Rust sources change, not only when pyproject.toml does.
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "Cargo.lock" }, { file = "src/**/*.rs" }]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+# Pinned explicitly so a ruff upgrade does not change the rule set. I = import sorting, in place of isort.
+select = ["E4", "E7", "E9", "F", "I", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["fastuuid"]
+
+[tool.ty.environment]
+# Check against every platform, not just the one ty runs on: the tests use os.fork, which Windows lacks
+python-platform = "all"

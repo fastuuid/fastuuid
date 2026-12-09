@@ -7,6 +7,8 @@ import os
 import pickle
 import sys
 import sysconfig
+import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
@@ -103,3 +105,28 @@ def test_shared_uuid_used_from_many_threads():
         for future in futures:
             future.result()
     assert shared.int == 12345
+
+
+def test_bulk_call_not_slowed_by_a_busy_thread():
+    # A bulk call that gave up the GIL for each chunk of random bytes waited for it back after each, up to the 5 ms
+    # switch interval while another thread was busy: about 18 times slower for a million UUIDs.
+    def bulk_seconds():
+        start = time.perf_counter()
+        fastuuid.uuid4_bulk(200_000)
+        return time.perf_counter() - start
+
+    alone = min(bulk_seconds() for _ in range(3))
+    stop = threading.Event()
+
+    def spin():
+        while not stop.is_set():
+            pass
+
+    busy = threading.Thread(target=spin)
+    busy.start()
+    try:
+        contended = min(bulk_seconds() for _ in range(3))
+    finally:
+        stop.set()
+        busy.join()
+    assert contended < 4 * alone + 0.05, (alone, contended)

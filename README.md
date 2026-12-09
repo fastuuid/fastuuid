@@ -145,8 +145,8 @@ known `is_safe` and those of a subclass instance with attributes.
 
 All functions are safe to call from many threads at once, and a `UUID` can be shared between them. On the
 free-threaded builds (`python3.14t`, `python3.15t`) fastuuid runs without the GIL, so calls on different threads run
-in parallel. The bulk functions release the GIL while they fetch random bytes from the OS, a chunk of 1024 UUIDs at a
-time, and respond to Ctrl-C between chunks. Asked for more UUIDs than memory holds, they raise `MemoryError`.
+in parallel. The bulk functions fetch random bytes from the OS a chunk of 1024 UUIDs at a time, and respond to Ctrl-C
+between chunks. Asked for more UUIDs than memory holds, they raise `MemoryError`.
 
 Random values come from the operating system, so a process forked by `multiprocessing`, gunicorn or celery does not
 repeat its parent's UUIDs.

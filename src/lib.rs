@@ -250,8 +250,8 @@ fn bulk<'py>(
         Bound::from_owned_ptr_or_err(py, ffi::PyList_New(length))?.cast_into_unchecked::<PyList>()
     };
     // The garbage collector tracks the list from the start, so Python code can reach it through gc.get_objects()
-    // before it is returned, and Python code runs while it is filled: another thread while the GIL is released for
-    // random bytes, a signal handler, a GC callback. An empty (NULL) slot would crash that code, so every slot holds
+    // before it is returned, and Python code runs while it is filled: another thread on free-threaded Python, a
+    // signal handler, a GC callback. An empty (NULL) slot would crash that code, so every slot holds
     // None before anything else runs. Nothing in this loop lets other Python code run.
     for index in 0..length {
         // SAFETY: index is within the list's length and its slot is empty; SET_ITEM takes over the new reference
@@ -261,7 +261,14 @@ fn bulk<'py>(
     let mut index = 0;
     while index < n {
         let chunk = &mut random[..(n - index).min(BULK_CHUNK)];
+        // With the GIL, the GIL is kept: reading 16 KiB from the OS takes microseconds, while giving the GIL up for
+        // each chunk made a call wait for it back about a thousand times per million UUIDs, up to 5 ms each time
+        // when another thread was busy (18 times slower). Free-threaded Python detaches, so that a stop-the-world
+        // pause, such as a collection started by another thread, need not wait for the system call.
+        #[cfg(Py_GIL_DISABLED)]
         py.detach(|| fill_random(chunk.as_flattened_mut()))?;
+        #[cfg(not(Py_GIL_DISABLED))]
+        fill_random(chunk.as_flattened_mut())?;
         for bytes in chunk.iter() {
             list.set_item(index, make(py, *bytes)?)?;
             index += 1;

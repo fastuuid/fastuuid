@@ -13,6 +13,8 @@ Notable changes in each release, newest first. The entries from 0.8.0 to 0.14.0 
   builds them, manylinux2014 on CentOS 7, can no longer install packages since CentOS 7's mirror went away, and the
   major distributions stopped releasing 32-bit x86 years ago. 32-bit x86 Alpine (musl) and 32-bit Windows keep
   their wheels.
+- No `universal2` macOS wheels: pip installs the x86_64 or arm64 wheel instead, on any Mac and from any Python,
+  universal2 builds of Python included.
 - Building from source needs Rust 1.89 or newer.
 - `UUID(..., version=n)` gives a different UUID for the same input: 0.14 ignored `version` for `hex`, `fields` and
   `int`, and never set the variant. It now sets both, as `uuid.UUID` does. Code that stored such UUIDs gets new ones.

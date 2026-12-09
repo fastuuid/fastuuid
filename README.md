@@ -23,7 +23,7 @@ and universal2) and Windows (x64, x86 and Arm64). Elsewhere pip builds from sour
 ## Usage
 
 ```python
-from fastuuid import UUID, uuid4, uuid7, uuid5
+from fastuuid import NAMESPACE_DNS, UUID, uuid4, uuid5, uuid7
 
 u = uuid4()
 str(u)  # '9b1c6e0a-...'
@@ -33,9 +33,9 @@ UUID("12345678-1234-5678-1234-567812345678")
 UUID(int=0x12345678123456781234567812345678)
 
 uuid7()  # time-ordered: sorts by creation time
-uuid5(UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8"), b"example.org")  # name as bytes
+uuid5(NAMESPACE_DNS, "example.org")  # the same UUID as uuid.uuid5() gives
 
-# Many at once: generated without holding the GIL
+# Many at once, in a list
 from fastuuid import uuid4_bulk, uuid4_as_strings_bulk
 
 uuid4_bulk(10_000)  # list of UUID
@@ -51,6 +51,15 @@ version bits. Properties `hex`, `int`, `bytes`, `bytes_le`, `urn`, `fields`, `ti
 `is_safe`. Hashable, orderable, copyable, picklable and weakly referenceable. It equals, sorts and hashes with a
 `uuid.UUID` of the same value, so the two mix in comparisons, sets and dicts.
 
+Immutable, as `uuid.UUID` is: setting or deleting an attribute raises `TypeError`, and a copy of a `fastuuid.UUID`
+is the UUID itself. It can be subclassed: the object is made by `__new__`, and `__init__` accepts the same arguments
+and does nothing, so a subclass's `__init__` can call `super().__init__(...)`. Copies and pickles of a subclass
+instance keep its class and attributes without calling its `__init__`. A subclass whose `__new__` takes other
+arguments gives them with `__getnewargs__` or `__getnewargs_ex__`, as with `uuid.UUID`, and must include `is_safe`
+among them to keep it. On Python 3.11, a subclass's `__init__` cannot use `object.__setattr__(self, name, value)`
+(3.11 refuses it for any type that, like `UUID`, has its own `__setattr__` in C); `self.__dict__[name] = value`, or
+a slot's `type(self).name.__set__(self, value)`, works on every Python.
+
 `time` follows Python 3.14 on every Python: for version 6 the 60-bit timestamp, for version 7 Unix milliseconds.
 Before 3.14, `uuid.UUID` reads both as if they were version 1.
 
@@ -64,8 +73,9 @@ Version 1 with a random node (multicast bit set), like Postgres' `uuid_generate_
 exposing the MAC address.
 
 **`uuid3(namespace, name)`, `uuid5(namespace, name)`**
-Name-based versions 3 (MD5) and 5 (SHA-1). `namespace` is a `fastuuid.UUID` or a `uuid.UUID`; `name` is `str`
-(encoded as UTF-8) or bytes-like.
+Name-based versions 3 (MD5) and 5 (SHA-1). `namespace` is a `fastuuid.UUID`, a `uuid.UUID`, or any object whose
+`bytes` are 16 bytes; `name` is `str` (encoded as UTF-8) or bytes-like. The same namespace and name give the same
+UUID as the `uuid` module.
 
 **`uuid4()`, `uuid4_bulk(n)`, `uuid4_as_strings_bulk(n)`**
 Random. The bulk functions return a list of `n`, as `UUID` objects or as 32-character lowercase hex strings without
@@ -79,7 +89,8 @@ designs RFC 9562 recommends version 7.
 **`uuid7()`, `uuid7_bulk(n)`, `uuid7_as_strings_bulk(n)`**
 Unix-time ordered, as in RFC 9562: 48 bits of milliseconds, a 16-bit counter that starts each millisecond at a
 random value (RFC 9562's method 1), and 58 random bits. UUIDs from one process increase in creation order, across
-all threads; past 32,768 in one millisecond, the timestamp runs a millisecond ahead to keep that order.
+all threads. The counter holds at least 32,768 UUIDs a millisecond; past that, the timestamp runs a millisecond
+ahead to keep the order.
 
 **`uuid8(a=None, b=None, c=None)`**
 Version 8, RFC 9562's custom format, as `uuid.uuid8()`: `a` fills the first 48 bits, `b` the next 12 and `c` the
@@ -89,34 +100,51 @@ last 62, each masked to its width. A block not given is random.
 `RESERVED_NCS`, `RFC_4122`, `RESERVED_MICROSOFT`, `RESERVED_FUTURE`, `SafeUUID` (the `uuid` module's) and
 `__version__`.
 
-All version 1 and 6 UUIDs from a process take their timestamps from one sequence that always moves forward, so no
-two share a timestamp. That holds within a process only. Several processes on one machine calling `uuid1()` or
-`uuid6()` without a node share the MAC address, so two of their UUIDs made in the same 100 nanoseconds differ only
-in the 14-bit random clock sequence: a 1 in 16,384 chance of being equal. That is inherent to version 1, and true of
-`uuid.uuid1()` too. Where several processes make UUIDs, prefer `uuid4()`, `uuid7()` or `uuid_v1mc()`.
+Version 1 and 6 UUIDs from one process never repeat. Several processes on one machine calling `uuid1()` or
+`uuid6()` without a node can, rarely, make the same UUID (`uuid.uuid1()` can avoid that through the system's
+libuuid, which fastuuid does not use). Where several processes make UUIDs, prefer `uuid4()`, `uuid7()` or
+`uuid_v1mc()`.
+
+Pickles made by fastuuid 0.14 load in 0.15. Pickles made by 0.15 load in 0.14, except those of a UUID made with a
+known `is_safe` and those of a subclass instance with attributes.
 
 ## Differences from the uuid module
 
 - **Not a subclass of `uuid.UUID`.** `isinstance(u, uuid.UUID)` is `False`, though the two compare equal, as `1`
   and `1.0` do. Libraries that check for `uuid.UUID`, such as Django's `UUIDField` and SQLAlchemy's `Uuid`, reject
   it. Convert where needed with `uuid.UUID(int=u.int)`.
-- Hex strings must have hyphens in the standard places or none: `uuid.UUID` drops hyphens wherever they are. Also
-  rejected: `urn:uuid:` combined with braces, and what `uuid.UUID` lets through from `int()`, such as surrounding
-  spaces, a sign, underscores and non-ASCII digits. Upper-case `URN:UUID:` prefixes are accepted, which `uuid.UUID`
-  rejects. Any string fastuuid reads, `uuid.UUID` reads as the same UUID.
+- Stricter hex strings: any string fastuuid reads, `uuid.UUID` reads as the same UUID, but not the other way
+  round. The only extra fastuuid takes is an upper-case `URN:UUID:` prefix. It rejects hyphens anywhere but the
+  standard places (`uuid.UUID` drops hyphens wherever they are), `urn:uuid:` combined with braces, `urn:` or `uuid:`
+  alone as a prefix, a brace at one end only or doubled braces, and what `uuid.UUID` lets through from `int()`,
+  such as surrounding spaces, a sign, underscores and non-ASCII digits.
 - `uuid1()` and `uuid6()` read `uuid.getnode()` once per process, so patching `uuid.getnode` after the first call
   has no effect on them.
 - `uuid6()`, `uuid8()` and `version=` values 6 to 8 work on every supported Python; the `uuid` module has them only
   from Python 3.14.
-- `UUID(int=...)`, `version`, a node and the fields also accept objects with `__index__` (numpy integers), which
-  `uuid.UUID` rejects; `is_safe` must be a `SafeUUID` member or value, where `uuid.UUID` stores anything.
+- `UUID(int=...)`, `version`, the fields and `uuid1()`'s node also accept objects with `__index__` (numpy
+  integers), which the `uuid` module rejects; `is_safe` must be a `SafeUUID` member or value, where `uuid.UUID`
+  stores anything.
+- Arguments of the wrong type raise `TypeError`, where the `uuid` module may raise `AttributeError` or
+  `AssertionError` (`UUID(123)`, `UUID(bytes=bytearray(16))`) or accept them (`UUID(int=1.0)`).
+- Random values come from the operating system, so `random.seed()` does not make `uuid8()` or the random
+  `clock_seq` of `uuid1()` and `uuid6()` repeatable, as it does with the `uuid` module.
+- `uuid3()` and `uuid5()` take `bytes` names on Python 3.11 too, where `uuid.uuid3()` and `uuid.uuid5()` take only
+  `str` before Python 3.12.
+- `is_safe` is always `SafeUUID.unknown` for UUIDs fastuuid makes; see version 1 above.
+- `copy.copy(u)` and `copy.deepcopy(u)` of a `fastuuid.UUID` return `u` itself, where `uuid.UUID` makes a new, equal
+  object.
+- `__setstate__` only completes a pickle made by fastuuid 0.14 or earlier, or gives a subclass instance its
+  attributes; it cannot change the value of a UUID, which `uuid.UUID.__setstate__` can. A subclass instance's
+  `__slots__` values are restored past any `__setattr__` of the subclass's own, as UUID's own refuses.
 - Not provided: `getnode()` (use `uuid.getnode()`).
 
 ## Threads and free-threaded Python
 
-All functions are safe to call from many threads at once. On the free-threaded builds (`python3.14t`,
-`python3.15t`) fastuuid runs without the GIL, so calls on different threads run in parallel. The bulk functions
-release the GIL on the standard builds while they generate.
+All functions are safe to call from many threads at once, and a `UUID` can be shared between them. On the
+free-threaded builds (`python3.14t`, `python3.15t`) fastuuid runs without the GIL, so calls on different threads run
+in parallel. The bulk functions release the GIL while they fetch random bytes from the OS, a chunk of 1024 UUIDs at a
+time, and respond to Ctrl-C between chunks. Asked for more UUIDs than memory holds, they raise `MemoryError`.
 
 Random values come from the operating system, so a process forked by `multiprocessing`, gunicorn or celery does not
 repeat its parent's UUIDs.
@@ -127,58 +155,32 @@ Time per call, CPython 3.15.2 on Windows x86-64, standard library `uuid` against
 
 | Operation          | uuid    | fastuuid | Speed-up |
 |--------------------|--------:|---------:|---------:|
-| `uuid4()`          |  597 ns |    77 ns |     7.7x |
-| `uuid7()`          | 1067 ns |   120 ns |     8.9x |
-| `uuid1()`          | 1634 ns |   108 ns |      15x |
-| `uuid6()`          | 1069 ns |   108 ns |     9.9x |
-| `uuid5(ns, name)`  | 1550 ns |   139 ns |      11x |
-| `UUID(hex_string)` |  700 ns |    68 ns |      10x |
-| `str(u)`           |  354 ns |    82 ns |     4.3x |
-| `u.bytes`          |   63 ns |    29 ns |     2.2x |
+| `uuid4()`          |  605 ns |    87 ns |     7.0x |
+| `uuid7()`          | 1068 ns |   114 ns |     9.4x |
+| `uuid1()`          | 1635 ns |   111 ns |      15x |
+| `uuid5(ns, name)`  | 1603 ns |   144 ns |      11x |
+| `UUID(hex_string)` |  707 ns |    82 ns |     8.6x |
+| `str(u)`           |  364 ns |    48 ns |     7.6x |
+| `repr(u)`          |  537 ns |    60 ns |     9.0x |
+| `u.time`           |  530 ns |    33 ns |      16x |
+| `hash(u)`          |   82 ns |    29 ns |     2.8x |
+| `u.int`            |    9 ns |    33 ns |     0.3x |
 
-The benchmark suite compares the two on your machine: `uv run pytest tests/test_benchmarks.py` (see below).
+Per UUID, for 100,000 at once (the standard library in a loop):
+
+| Operation                  | uuid    | fastuuid | Speed-up |
+|----------------------------|--------:|---------:|---------:|
+| `uuid4_bulk(n)`            |  633 ns |    51 ns |      12x |
+| `uuid7_bulk(n)`            | 1134 ns |    59 ns |      19x |
+| `uuid4_as_strings_bulk(n)` |  763 ns |    43 ns |      18x |
+
+`u.int` is the one slower operation: `uuid.UUID` stores the int, fastuuid makes it when asked. On free-threaded
+3.15 the bulk functions are faster still (29 ns per UUID for `uuid4_bulk`).
+
+The benchmark suite compares the two on your machine: `uv run pytest tests/test_benchmarks.py`, with the setup in
+[CONTRIBUTING.md](https://github.com/fastuuid/fastuuid/blob/master/CONTRIBUTING.md).
 
 ## Contributing
 
-Every pull request is tested on Linux, macOS and Windows, and the wheels are built for every platform. PRs are
-welcome.
-
-Development needs Rust and [uv](https://docs.astral.sh/uv/). `uv run` builds the extension, rebuilding when the Rust
-sources change, and installs the development tools:
-
-```bash
-uv run pytest                              # all tests, including benchmarks
-uv run pytest --benchmark-disable          # skip the benchmark timing
-uv run --python 3.15t pytest               # another Python: 3.11 to 3.15, or 3.14t/3.15t free-threaded
-uv run ruff format . && uv run ruff check .
-uv run ty check                            # type-checks the tests against fastuuid.pyi
-cargo fmt && cargo clippy --all-targets -- -D warnings
-```
-
-To test every supported Python, as CI does, install them, then give each its own environment so switching does not
-rebuild one shared `.venv` each time. `+gil` asks for the standard build, as a plain `3.14` may find a
-free-threaded one; uv does not download for `+gil`, hence the install:
-
-```bash
-uv python install 3.11 3.12 3.13 3.14 3.14t 3.15 3.15t
-for v in 3.11+gil 3.12+gil 3.13+gil 3.14+gil 3.14t 3.15+gil 3.15t; do
-    UV_PROJECT_ENVIRONMENT=.venv-$v uv run --python $v pytest --benchmark-disable || break
-done
-```
-
-The property-based tests run 2,000 examples each by default (the `ci` Hypothesis profile). Set
-`HYPOTHESIS_PROFILE=dev` for 100 while iterating. The fork tests run only where `os.fork` exists, so not on
-Windows.
-
-The Rust code is in `src/lib.rs`; `fastuuid.pyi` holds the type hints and must be kept in step with it. `build.rs`
-exposes PyO3's `Py_GIL_DISABLED` setting to the code, for the parts that differ on free-threaded Python.
-
-## Releasing
-
-1. Update dependencies if due: `cargo update` and `uv lock --upgrade`, then run the checks above.
-2. Set the new version in `Cargo.toml` (the package takes its version from there), give its `CHANGELOG.md` section
-   the release date, and merge to `master`. Note changes in `CHANGELOG.md` as they are merged, under the next
-   version.
-3. Tag the merge commit with the bare version number, for example `0.15.0`, and push the tag. CI builds every wheel
-   and the sdist, and publishes them to PyPI once all of them have built.
-4. Create the GitHub release for the tag, with that version's `CHANGELOG.md` section as its notes.
+Pull requests are welcome. [CONTRIBUTING.md](https://github.com/fastuuid/fastuuid/blob/master/CONTRIBUTING.md)
+explains how to build and test fastuuid, and how releases are made.

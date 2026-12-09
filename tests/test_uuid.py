@@ -1,6 +1,5 @@
-import copy
 import pickle
-import re
+import subprocess
 import sys
 import time
 import uuid
@@ -9,11 +8,12 @@ import pytest
 from hypothesis import given
 from hypothesis.strategies import binary, integers, lists, text, tuples
 
-from fastuuid import UUID, uuid1, uuid3, uuid4, uuid5, uuid6, uuid7, uuid8, uuid_v1mc
+from fastuuid import UUID, uuid1, uuid3, uuid4, uuid5, uuid6, uuid7, uuid7_as_strings_bulk, uuid7_bulk, uuid8, uuid_v1mc
 
 from .strategies import std_uuids
 
-UUID_REGEX = re.compile("[0-F]{8}-([0-F]{4}-){3}[0-F]{12}", re.I)
+# Round trips through every form, equality, ordering, copying and pickling are in test_properties.py, against
+# uuid.UUID. These are examples and checks of the generators.
 
 
 def test_uuid_without_arguments():
@@ -22,13 +22,6 @@ def test_uuid_without_arguments():
         match="one of the hex, bytes, bytes_le, fields, or int arguments must be given",
     ):
         UUID()
-
-
-@given(std_uuids())
-def test_hex(expected):
-    expected = str(expected)
-
-    assert str(UUID(hex=expected)) == expected
 
 
 @given(text())
@@ -49,12 +42,6 @@ def test_bad_bytes_le(bad_bytes):
         UUID(bytes_le=bad_bytes)
 
 
-@given(expected=std_uuids(), bad_version=integers(min_value=9, max_value=20))
-def test_bad_version(expected, bad_version):
-    with pytest.raises(ValueError, match="illegal version number"):
-        UUID(str(expected), version=bad_version)
-
-
 @given(lists(integers(), max_size=10).filter(lambda x: len(x) != 6))
 def test_wrong_fields_count(fields):
     fields = tuple(fields)
@@ -62,120 +49,28 @@ def test_wrong_fields_count(fields):
         UUID(fields=fields)
 
 
-@given(
-    tuples(
-        integers(min_value=1 << 32) | integers(max_value=-1),
-        integers(min_value=0, max_value=(1 << 16) - 1),
-        integers(min_value=0, max_value=(1 << 16) - 1),
-        integers(min_value=0, max_value=(1 << 8) - 1),
-        integers(min_value=0, max_value=(1 << 8) - 1),
-        integers(min_value=0, max_value=(1 << 48) - 1),
-    )
-)
-def test_fields_time_low_out_of_range(fields):
-    with pytest.raises(ValueError, match=r"field 1 out of range \(need a 32-bit value\)"):
-        UUID(fields=fields)
+FIELD_BITS = (32, 16, 16, 8, 8, 48)
 
 
-@given(
-    tuples(
-        integers(min_value=0, max_value=(1 << 32) - 1),
-        integers(min_value=1 << 16) | integers(max_value=-1),
-        integers(min_value=0, max_value=(1 << 16) - 1),
-        integers(min_value=0, max_value=(1 << 8) - 1),
-        integers(min_value=0, max_value=(1 << 8) - 1),
-        integers(min_value=0, max_value=(1 << 48) - 1),
-    )
-)
-def test_fields_time_mid_out_of_range(fields):
-    with pytest.raises(ValueError, match=r"field 2 out of range \(need a 16-bit value\)"):
-        UUID(fields=fields)
+def _fields_with_one_out_of_range(index):
+    def field(position, bits):
+        if position == index:
+            return integers(min_value=1 << bits) | integers(max_value=-1)
+        return integers(min_value=0, max_value=(1 << bits) - 1)
+
+    return tuples(*(field(position, bits) for position, bits in enumerate(FIELD_BITS)))
 
 
-@given(
-    tuples(
-        integers(min_value=0, max_value=(1 << 32) - 1),
-        integers(min_value=0, max_value=(1 << 16) - 1),
-        integers(min_value=1 << 16) | integers(max_value=-1),
-        integers(min_value=0, max_value=(1 << 8) - 1),
-        integers(min_value=0, max_value=(1 << 8) - 1),
-        integers(min_value=0, max_value=(1 << 48) - 1),
-    )
-)
-def test_fields_time_high_version_out_of_range(fields):
-    with pytest.raises(ValueError, match=r"field 3 out of range \(need a 16-bit value\)"):
-        UUID(fields=fields)
+@pytest.mark.parametrize("index", range(6))
+def test_field_out_of_range(index):
+    message = rf"field {index + 1} out of range \(need a {FIELD_BITS[index]}-bit value\)"
 
+    @given(_fields_with_one_out_of_range(index))
+    def check(fields):
+        with pytest.raises(ValueError, match=message):
+            UUID(fields=fields)
 
-@given(
-    tuples(
-        integers(min_value=0, max_value=(1 << 32) - 1),
-        integers(min_value=0, max_value=(1 << 16) - 1),
-        integers(min_value=0, max_value=(1 << 16) - 1),
-        integers(min_value=1 << 8) | integers(max_value=-1),
-        integers(min_value=0, max_value=(1 << 8) - 1),
-        integers(min_value=0, max_value=(1 << 48) - 1),
-    )
-)
-def test_fields_clock_seq_hi_variant_out_of_range(fields):
-    with pytest.raises(ValueError, match=r"field 4 out of range \(need a 8-bit value\)"):
-        UUID(fields=fields)
-
-
-@given(
-    tuples(
-        integers(min_value=0, max_value=(1 << 32) - 1),
-        integers(min_value=0, max_value=(1 << 16) - 1),
-        integers(min_value=0, max_value=(1 << 16) - 1),
-        integers(min_value=0, max_value=(1 << 8) - 1),
-        integers(min_value=1 << 8) | integers(max_value=-1),
-        integers(min_value=0, max_value=(1 << 48) - 1),
-    )
-)
-def test_fields_clock_seq_low_out_of_range(fields):
-    with pytest.raises(ValueError, match=r"field 5 out of range \(need a 8-bit value\)"):
-        UUID(fields=fields)
-
-
-@given(
-    tuples(
-        integers(min_value=0, max_value=(1 << 32) - 1),
-        integers(min_value=0, max_value=(1 << 16) - 1),
-        integers(min_value=0, max_value=(1 << 16) - 1),
-        integers(min_value=0, max_value=(1 << 8) - 1),
-        integers(min_value=0, max_value=(1 << 8) - 1),
-        integers(min_value=1 << 48) | integers(max_value=-1),
-    )
-)
-def test_fields_node_out_of_range(fields):
-    with pytest.raises(ValueError, match=r"field 6 out of range \(need a 48-bit value\)"):
-        UUID(fields=fields)
-
-
-@given(std_uuids())
-def test_int(expected):
-    actual = UUID(int=expected.int)
-    assert str(actual) == str(expected)
-    assert int(actual) == int(expected)
-
-
-@given(std_uuids())
-def test_bytes(expected):
-    assert str(UUID(bytes=expected.bytes)) == str(expected)
-
-
-@given(std_uuids())
-def test_bytes_le(expected):
-    assert str(UUID(bytes_le=expected.bytes_le)) == str(expected)
-
-
-def test_equality():
-    expected = uuid4()
-    actual = UUID(str(expected))
-    other = uuid4()
-
-    assert expected == actual
-    assert expected != other
+    check()
 
 
 @pytest.mark.parametrize(
@@ -208,225 +103,64 @@ def test_uuid1mc_equality():
     assert expected != other
 
 
-def test_comparision():
-    a = UUID(int=10)
-    b = UUID(int=20)
-    c = UUID(int=20)
-
-    assert a < b
-    assert b > a
-    assert a <= b
-    assert b >= a
-    assert c <= c
-    assert c >= c
-
-
-@given(std_uuids())
-def test_fields(expected):
-    assert str(UUID(fields=expected.fields)) == str(expected)
-
-
-@given(std_uuids())
-def test_int_property(u):
-    expected = u.int
-    actual = UUID(str(u)).int
-
-    assert expected == actual
+PROPERTIES = [
+    "int",
+    "bytes",
+    "bytes_le",
+    "hex",
+    "urn",
+    "fields",
+    "time_low",
+    "time_mid",
+    "time_hi_version",
+    "clock_seq_hi_variant",
+    "clock_seq_low",
+    "clock_seq",
+    "node",
+    "time",
+    "variant",
+    "version",
+]
 
 
-@given(std_uuids())
-def test_bytes_property(u):
-    expected = u.bytes
-    actual = UUID(str(u)).bytes
+@pytest.mark.parametrize("name", PROPERTIES)
+def test_properties_match_stdlib(name):
+    @given(std_uuids())
+    def check(u):
+        if name == "time" and u.version in {6, 7} and sys.version_info < (3, 14):
+            return  # uuid.UUID reads the time of versions 6 and 7 from Python 3.14
+        assert getattr(UUID(str(u)), name) == getattr(u, name)
 
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_hex_property(u):
-    expected = u.hex
-    actual = UUID(str(u)).hex
-
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_urn_property(u):
-    expected = u.urn
-    actual = UUID(str(u)).urn
-
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_variant_property(u):
-    expected = u.variant
-    actual = UUID(str(u)).variant
-
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_version_property(u):
-    expected = u.version
-    actual = UUID(str(u)).version
-
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_bytes_le_property(u):
-    expected = u.bytes_le
-    actual = UUID(str(u)).bytes_le
-
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_fields_property(u):
-    expected = u.fields
-    actual = UUID(str(u)).fields
-
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_time_low_property(u):
-    expected = u.time_low
-    actual = UUID(str(u)).time_low
-
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_time_mid_property(u):
-    expected = u.time_mid
-    actual = UUID(str(u)).time_mid
-
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_time_hi_version_property(u):
-    expected = u.time_hi_version
-    actual = UUID(str(u)).time_hi_version
-
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_clock_seq_hi_variant_property(u):
-    expected = u.clock_seq_hi_variant
-    actual = UUID(str(u)).clock_seq_hi_variant
-
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_clock_seq_low_property(u):
-    expected = u.clock_seq_low
-    actual = UUID(str(u)).clock_seq_low
-
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_time_property(u):
-    if u.version in {6, 7} and sys.version_info < (3, 14):
-        return  # Python < 3.14 returns the wrong time for UUIDv6 and v7
-    expected = u.time
-    actual = UUID(str(u)).time
-
-    assert expected == actual
-
-
-@given(std_uuids())
-def test_node_property(u):
-    expected = u.node
-    actual = UUID(str(u)).node
-
-    assert expected == actual
+    check()
 
 
 @pytest.mark.parametrize(
-    ("node", "clock_seq"),
+    ("make", "version"),
     [
-        (123, 456),
-        (123, None),
-        (None, 456),
-        (None, None),
+        (lambda: uuid1(node=123, clock_seq=456), 1),
+        (uuid1, 1),
+        (uuid_v1mc, 1),
+        (lambda: uuid3(uuid4(), b"foo"), 3),
+        (uuid4, 4),
+        (lambda: uuid5(uuid4(), b"foo"), 5),
+        (uuid6, 6),
+        (uuid7, 7),
+        (uuid8, 8),
     ],
 )
-def test_uuid1(node, clock_seq):
-    expected = uuid1(node=node, clock_seq=clock_seq)
-    assert expected.version == 1
-    assert expected.variant == "specified in RFC 4122"
-    assert UUID_REGEX.match(str(expected))
-    assert str(expected) == str(uuid.UUID(str(expected)))
-
-
-def test_uuid1mc():
-    expected = uuid_v1mc()
-    assert expected.version == 1
-    assert expected.variant == "specified in RFC 4122"
-    assert UUID_REGEX.match(str(expected))
-    assert str(expected) == str(uuid.UUID(str(expected)))
-
-
-def test_uuid3():
-    expected = uuid3(uuid4(), b"foo")
-    assert expected.version == 3
-    assert expected.variant == "specified in RFC 4122"
-    assert UUID_REGEX.match(str(expected))
-    assert str(expected) == str(uuid.UUID(str(expected)))
-
-
-def test_uuid4():
-    expected = uuid4()
-    assert expected.version == 4
-    assert expected.variant == "specified in RFC 4122"
-    assert UUID_REGEX.match(str(expected))
-    assert str(expected) == str(uuid.UUID(str(expected)))
-
-
-def test_uuid5():
-    expected = uuid5(uuid4(), b"foo")
-    assert expected.version == 5
-    assert expected.variant == "specified in RFC 4122"
-    assert UUID_REGEX.match(str(expected))
-    assert str(expected) == str(uuid.UUID(str(expected)))
-
-
-def test_uuid7():
-    expected = uuid7()
-    assert expected.version == 7
-    assert expected.variant == "specified in RFC 4122"
-    assert UUID_REGEX.match(str(expected))
-    assert str(expected) == str(uuid.UUID(str(expected)))
+def test_generators_make_their_version(make, version):
+    made = make()
+    assert made.version == version
+    assert made.variant is uuid.RFC_4122
+    assert str(made) == str(uuid.UUID(str(made)))
 
 
 @given(std_uuids())
-def test_pickle_unpickle(slow_uuid):
+def test_pickles_are_new_objects(slow_uuid):
     fast_uuid = UUID(int=slow_uuid.int)
-    pickled = pickle.dumps(fast_uuid)
-    unpickled = pickle.loads(pickled)
-    assert str(fast_uuid) == str(unpickled)
-    assert str(slow_uuid) == str(unpickled)
-    assert fast_uuid == unpickled
-    assert fast_uuid is not unpickled
-
-
-@given(std_uuids())
-def test_copying(slow_uuid):
-    fast_uuid = UUID(int=slow_uuid.int)
-
-    other = copy.copy(fast_uuid)
-    assert other == fast_uuid
-    assert other is not fast_uuid
-
-    other_deep = copy.deepcopy(fast_uuid)
-    assert other_deep == fast_uuid
-    assert other_deep is not fast_uuid
+    unpickled = pickle.loads(pickle.dumps(fast_uuid))
+    assert unpickled == fast_uuid
+    assert unpickled is not fast_uuid
 
 
 def test_uuid1_default_node_is_getnode():
@@ -454,13 +188,6 @@ def test_version_argument_matches_stdlib(slow_uuid, version):
         assert str(fast_uuid) == str(expected), kwargs
         assert fast_uuid.version == expected.version
         assert fast_uuid.variant == expected.variant
-
-
-@given(slow_uuid=std_uuids(), version=integers(min_value=6, max_value=8))
-def test_rfc_9562_versions(slow_uuid, version):
-    fast_uuid = UUID(int=slow_uuid.int, version=version)
-    assert fast_uuid.version == version
-    assert fast_uuid.variant == "specified in RFC 4122"
 
 
 @pytest.mark.parametrize(
@@ -584,6 +311,18 @@ def test_uuid7_fields_decoded_by_stdlib():
     assert [d.int for d in decoded] == sorted({d.int for d in decoded})  # unique and in creation order
 
 
+@pytest.mark.parametrize("make", [uuid7_bulk, uuid7_as_strings_bulk])
+def test_uuid7_bulk_timestamps_are_the_time_of_the_call(make):
+    # The bulk functions read the clock once every 64 UUIDs, which must still give the time of the call
+    before = time.time_ns() // 10**6
+    made = [UUID(str(u)) for u in make(10_000)]
+    after = time.time_ns() // 10**6
+    millis = [u.int >> 80 for u in made]
+    # A second's slack: time.time_ns() is coarse on some systems (Windows before Python 3.13)
+    assert before - 1000 <= millis[0] and millis[-1] <= after + 1000
+    assert [u.int for u in made] == sorted({u.int for u in made})
+
+
 @pytest.mark.skipif(sys.version_info < (3, 14), reason="uuid.uuid7() is new in Python 3.14")
 def test_uuid7_sorts_with_stdlib():
     # Made in turn by each, a millisecond apart, the two sort together by creation time
@@ -614,3 +353,30 @@ def test_loads_pickles_from_earlier_versions(hex_pickle):
     loaded = pickle.loads(bytes.fromhex(hex_pickle))
     assert isinstance(loaded, UUID)
     assert loaded == UUID("12345678-1234-5678-1234-567812345678")
+
+
+def test_bulk_list_never_shows_an_empty_slot():
+    # The list a bulk function fills is reachable through gc.get_objects() before it is returned, and other threads
+    # run while it is filled. Reading a slot not yet filled must give a value (None), not crash the process, so this
+    # runs in a separate process.
+    script = """
+import gc, threading, fastuuid
+N = 1_000_003
+seen = []
+done = threading.Event()
+def scan():
+    while not done.is_set():
+        for o in gc.get_objects():
+            if type(o) is list and len(o) == N:
+                seen.extend(type(item).__name__ for item in o[::1000])
+fill = threading.Thread(target=scan)
+fill.start()
+for _ in range(10):
+    fastuuid.uuid4_bulk(N)
+    fastuuid.uuid7_as_strings_bulk(N)
+done.set()
+fill.join()
+assert set(seen) <= {"NoneType", "UUID", "str"}, set(seen)
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=300)
+    assert result.returncode == 0, result.stderr

@@ -4,8 +4,10 @@ On builds with the GIL they still pass, but cannot catch much: the GIL lets only
 """
 
 import os
+import pickle
 import sys
 import sysconfig
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -34,25 +36,70 @@ def _unique_across_threads(make):
     assert len(set(made)) == len(made)
 
 
-def test_uuid1_with_clock_seq_unique_across_threads():
-    # Node and clock_seq are fixed, so only the timestamp can tell these apart.
-    _unique_across_threads(lambda: fastuuid.uuid1(node=1, clock_seq=5))
+def _uuid1_with_or_without_clock_seq():
+    if os.urandom(1)[0] & 1:
+        return fastuuid.uuid1(node=1, clock_seq=5)
+    return fastuuid.uuid1(node=1)
 
 
-def test_uuid1_with_and_without_clock_seq_unique_across_threads():
-    # Every version 1 UUID takes its timestamp from one process-wide sequence, so mixing the two forms cannot collide
-    def either():
-        if os.urandom(1)[0] & 1:
-            return fastuuid.uuid1(node=1, clock_seq=5)
-        return fastuuid.uuid1(node=1)
-
-    _unique_across_threads(either)
-
-
-def test_uuid1_unique_across_threads():
-    _unique_across_threads(lambda: fastuuid.uuid1(node=1))
-
-
-@pytest.mark.parametrize("make", [fastuuid.uuid4, fastuuid.uuid6, fastuuid.uuid7, fastuuid.uuid8, fastuuid.uuid_v1mc])
+@pytest.mark.parametrize(
+    "make",
+    [
+        fastuuid.uuid4,
+        fastuuid.uuid6,
+        fastuuid.uuid7,
+        fastuuid.uuid8,
+        fastuuid.uuid_v1mc,
+        lambda: fastuuid.uuid1(node=1),
+        # Node and clock_seq fixed, so only the timestamp can tell these apart
+        lambda: fastuuid.uuid1(node=1, clock_seq=5),
+        # Every version 1 UUID takes its timestamp from one process-wide sequence, so the two forms cannot collide
+        _uuid1_with_or_without_clock_seq,
+    ],
+)
 def test_unique_across_threads(make):
     _unique_across_threads(make)
+
+
+@pytest.mark.parametrize("make", [fastuuid.uuid7, lambda: fastuuid.uuid7_bulk(100)])
+def test_uuid7_increases_within_each_thread(make):
+    def run(_):
+        values = []
+        for _ in range(2_000):
+            made = make()
+            values.extend(u.int for u in (made if isinstance(made, list) else [made]))
+        return values
+
+    with ThreadPoolExecutor(8) as pool:
+        per_thread = list(pool.map(run, range(8)))
+    for values in per_thread:
+        assert values == sorted(values)
+        assert len(set(values)) == len(values)
+    assert len({value for values in per_thread for value in values}) == sum(map(len, per_thread))
+
+
+def test_shared_uuid_used_from_many_threads():
+    # A UUID shared by threads: reading it, comparing, hashing, pickling and repr from many threads at once, while
+    # another tries to change it, gives only the expected results and the immutability TypeError. (A UUID that could
+    # change made these raise PanicException on free-threaded Python.)
+    shared = fastuuid.UUID(int=12345)
+    stdlib = uuid.UUID(int=12345)
+    expected_pickle = pickle.dumps(shared)
+
+    def read(_):
+        for _ in range(5_000):
+            assert shared == stdlib
+            assert hash(shared) == hash(stdlib)
+            assert repr(shared) == "UUID('00000000-0000-0000-0000-000000003039')"
+            assert pickle.dumps(shared) == expected_pickle
+
+    def write(_):
+        for _ in range(5_000):
+            with pytest.raises(TypeError):
+                shared.__setstate__(bytes(16))
+
+    with ThreadPoolExecutor(8) as pool:
+        futures = [pool.submit(read, i) for i in range(6)] + [pool.submit(write, i) for i in range(2)]
+        for future in futures:
+            future.result()
+    assert shared.int == 12345

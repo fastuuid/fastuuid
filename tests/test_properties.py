@@ -1,9 +1,14 @@
 """Properties that hold for every value: how the forms of a UUID relate to each other, where fastuuid agrees with the
 uuid module, and what each generator guarantees about its arguments, its bits and its order."""
 
+import array
 import copy
+import copyreg
+import hashlib
 import importlib.metadata
+import inspect
 import pickle
+import pickletools
 import re
 import sys
 import time
@@ -104,7 +109,7 @@ def test_version_and_variant_read_from_their_bits(value):
         expected_variant = uuid.RESERVED_MICROSOFT
     else:
         expected_variant = uuid.RESERVED_FUTURE
-    assert u.variant == expected_variant
+    assert u.variant is expected_variant  # the very string, as uuid.UUID gives it
     # As uuid.UUID: a version only for the RFC variant, whatever the four bits hold
     assert u.version == (value >> 76 & 0xF if expected_variant == uuid.RFC_4122 else None)
 
@@ -557,7 +562,7 @@ def test_constants():
     if sys.version_info >= (3, 14):
         assert (fastuuid.NIL, fastuuid.MAX) == (getattr(uuid, "NIL"), getattr(uuid, "MAX"))
     for name in ("RESERVED_NCS", "RFC_4122", "RESERVED_MICROSOFT", "RESERVED_FUTURE"):
-        assert getattr(fastuuid, name) == getattr(uuid, name)
+        assert getattr(fastuuid, name) is getattr(uuid, name)
 
 
 def test_version_attribute():
@@ -582,12 +587,31 @@ def test_name_based_wrong_types(make):
         make(fastuuid.NAMESPACE_DNS, 5)
 
 
+@pytest.mark.parametrize("name", ["uuid3", "uuid5"])
+def test_name_based_take_any_namespace_with_16_bytes_as_stdlib(name):
+    class Namespace:
+        bytes = uuid.NAMESPACE_DNS.bytes
+
+    assert getattr(fastuuid, name)(Namespace(), "x") == getattr(uuid, name)(Namespace(), "x")
+    Namespace.bytes = b"short"
+    with pytest.raises(TypeError, match="namespace must be a UUID"):
+        getattr(fastuuid, name)(Namespace(), "x")
+
+
 @given(uuid_ints())
 def test_fields_any_sequence(value):
     fields = UUID(int=value).fields
     assert UUID(fields=list(fields)).int == value
     with pytest.raises(ValueError, match="fields is not a 6-tuple"):
         UUID(fields=list(fields)[:5])
+
+
+def test_copies_of_a_uuid_are_itself():
+    # Immutable, so a copy is the object itself, as for int and str
+    u = UUID(int=1)
+    assert copy.copy(u) is u
+    assert copy.deepcopy(u) is u
+    assert copy.deepcopy([u, u])[0] is u
 
 
 def test_weak_references():
@@ -603,6 +627,435 @@ def test_subclass_repr_names_the_subclass():
     assert repr(UUID(int=1)) == "UUID('00000000-0000-0000-0000-000000000001')"
 
 
+def test_subclass_str_used_by_repr_and_urn_as_stdlib():
+    for base in (UUID, uuid.UUID):
+
+        class Shown(cast(Any, base)):
+            def __str__(self):
+                return "it's"
+
+        u = Shown(int=1)
+        assert (repr(u), u.urn) == ('Shown("it\'s")', "urn:uuid:it's")
+
+
 def test_unencodable_string_is_badly_formed():
     with pytest.raises(ValueError, match="badly formed hexadecimal UUID string"):
         UUID("\ud800" * 32)
+
+
+# Immutability, subclasses and pickles: what 1.0 commits to
+
+
+def test_attributes_cannot_be_set_or_deleted():
+    u = UUID(int=1)
+    for change in (lambda: setattr(u, "int", 2), lambda: setattr(u, "x", 1), lambda: delattr(u, "int")):
+        with pytest.raises(TypeError, match="UUID objects are immutable"):
+            change()
+    assert u.int == 1
+
+
+@pytest.mark.parametrize("name", ["NAMESPACE_DNS", "NAMESPACE_URL", "NAMESPACE_OID", "NAMESPACE_X500", "NIL", "MAX"])
+def test_constants_cannot_be_changed_through_setstate(name):
+    constant = getattr(fastuuid, name)
+    value = constant.int
+    with pytest.raises(TypeError, match="UUID objects are immutable"):
+        constant.__setstate__(b"\x01" * 16)
+    assert constant.int == value
+
+
+def test_setstate_only_completes_an_old_pickle():
+    # Pickles from fastuuid 0.14 and earlier make UUID(None, None, None, None, 0, None), then give the value once
+    blank = UUID(None, None, None, None, 0, None)
+    blank.__setstate__(b"\x01" * 16)
+    assert blank.int == int.from_bytes(b"\x01" * 16, "big")
+    with pytest.raises(TypeError, match="UUID objects are immutable"):
+        blank.__setstate__(bytes(16))
+    with pytest.raises(TypeError, match="UUID objects are immutable"):
+        UUID(int=5).__setstate__(bytes(16))
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: UUID(int=0),
+        lambda: UUID(int=False),
+        lambda: UUID(None, None, None, None, 0),
+        lambda: UUID(int=0, version=None),
+        lambda: UUID(None, None, None, None, 0, None, is_safe=uuid.SafeUUID.unknown),
+        lambda: pickle.loads(pickle.dumps(UUID(int=0))),
+        lambda: copy.copy(fastuuid.NIL),
+        lambda: fastuuid.NIL,
+    ],
+)
+def test_nil_uuids_cannot_be_changed(make):
+    # Only the exact call 0.14's pickles make may be completed by __setstate__; a nil UUID made any other way, and
+    # perhaps already a dict key, cannot change
+    nil = make()
+    lookup = {nil: 1}
+    with pytest.raises(TypeError, match="UUID objects are immutable"):
+        nil.__setstate__(b"\x01" * 16)
+    assert nil.int == 0
+    assert lookup[nil] == 1
+
+
+def test_version_is_the_sixth_positional_argument():
+    hex_digits = "12345678123456781234567812345678"
+    assert UUID(hex_digits, None, None, None, None, 4) == UUID(hex_digits, version=4)
+    assert UUID(None, None, None, None, 1, 8).version == 8
+    with pytest.raises(TypeError, match="at most 6 positional arguments"):
+        UUID(None, None, None, None, 1, 4, 5)  # ty: ignore[too-many-positional-arguments]
+    with pytest.raises(TypeError, match="multiple values for argument 'version'"):
+        cast(Any, UUID)(None, None, None, None, 1, 4, version=4)
+    assert str(inspect.signature(UUID)) == str(inspect.signature(uuid.UUID)).replace(
+        "is_safe=<SafeUUID.unknown: None>", "is_safe=None"
+    )
+
+
+# The bytes of today's pickles of UUID(int=1), which must stay loadable by fastuuid 0.14 and later: a call to the
+# class's __new__ with the value as int, through copyreg.__newobj__ (protocol 2 on has an opcode for it)
+PICKLES_OF_INT_1 = {
+    # copy_reg: Python 2's name for copyreg, which pickle writes at protocols 0 to 2 and maps back on loading
+    0: b"ccopy_reg\n__newobj__\np0\n(cfastuuid\nUUID\np1\nNNNNI1\ntp2\nRp3\n.",
+    1: b"ccopy_reg\n__newobj__\nq\x00(cfastuuid\nUUID\nq\x01NNNNK\x01tq\x02Rq\x03.",
+    2: b"\x80\x02cfastuuid\nUUID\nq\x00(NNNNK\x01tq\x01\x81q\x02.",
+}
+
+
+@pytest.mark.parametrize("protocol", sorted(PICKLES_OF_INT_1))
+def test_pickle_format_is_stable(protocol):
+    assert pickle.dumps(UUID(int=1), protocol) == PICKLES_OF_INT_1[protocol]
+    assert pickle.loads(PICKLES_OF_INT_1[protocol]) == UUID(int=1)
+
+
+def test_pickles_name_nothing_fastuuid_0_14_lacks():
+    # fastuuid 0.14 has fastuuid.UUID and the same __new__ arguments; anything else named would not load there
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        globals_named = {
+            arg for op, arg, _ in pickletools.genops(pickle.dumps(UUID(int=1), protocol)) if op.name == "GLOBAL"
+        }
+        assert globals_named <= {"copy_reg __newobj__", "fastuuid UUID"}
+        if protocol >= 4:
+            ops = [op.name for op, _, _ in pickletools.genops(pickle.dumps(UUID(int=1), protocol))]
+            assert "STACK_GLOBAL" in ops and "NEWOBJ" in ops
+
+
+class Child(UUID):
+    pass
+
+
+class WithInit(UUID):
+    def __init__(self, value):
+        super().__init__(hex=value)
+
+
+class WithSlots(UUID):
+    __slots__ = ("extra",)
+
+
+class Counted(UUID):
+    calls = 0
+
+    def __init__(self, value):
+        Counted.calls += 1
+
+
+def test_subclass_init_may_call_super_init_as_with_stdlib():
+    value = "12345678123456781234567812345678"
+    for base in (UUID, uuid.UUID):
+
+        class Sub(cast(Any, base)):  # Any: one class body for both bases
+            def __init__(self, value):
+                super().__init__(hex=value)
+
+        assert str(Sub(value)) == "12345678-1234-5678-1234-567812345678"
+
+
+@pytest.mark.parametrize("cls", [Child, WithInit, WithSlots])
+def test_subclass_copies_and_pickles_keep_class_and_attributes(cls):
+    u = cls("12345678123456781234567812345678")
+    # Attributes set past __setattr__, which refuses, as for uuid.UUID (object.__setattr__ would do on Python 3.12 on,
+    # but 3.11's refuses a type with __setattr__ in C)
+    if cls is WithSlots:
+        getattr(WithSlots, "extra").__set__(u, [1, 2])
+    else:
+        u.__dict__.update(extra=[1, 2], me=u)  # me refers back to itself
+    shallow, deep = copy.copy(u), copy.deepcopy(u)
+    loaded = [pickle.loads(pickle.dumps(u, protocol)) for protocol in range(pickle.HIGHEST_PROTOCOL + 1)]
+    for other in [shallow, deep, *loaded]:
+        assert type(other) is cls
+        assert other == u
+        assert other is not u
+        assert getattr(other, "extra") == [1, 2]
+    assert getattr(shallow, "extra") is getattr(u, "extra")
+    assert getattr(deep, "extra") is not getattr(u, "extra")
+    if cls is not WithSlots:
+        assert getattr(shallow, "me") is u
+        assert getattr(deep, "me") is deep
+        assert all(getattr(other, "me") is other for other in loaded)
+
+
+def test_subclass_unpickling_and_copying_do_not_call_init():
+    # As for uuid.UUID: the copy is made without calling __init__, whose arguments only the class knows
+    u = Counted("12345678123456781234567812345678")
+    copies = [copy.copy(u), copy.deepcopy(u)]
+    copies += [pickle.loads(pickle.dumps(u, protocol)) for protocol in range(pickle.HIGHEST_PROTOCOL + 1)]
+    assert all(type(other) is Counted and other == u for other in copies)
+    assert Counted.calls == 1
+
+
+class Tagged(UUID):
+    """A subclass whose constructor takes other arguments, with its own __reduce__, as such a subclass needs."""
+
+    def __new__(cls, value, tag):
+        return super().__new__(cls, hex=value)
+
+    def __init__(self, value, tag):
+        self.__dict__["tag"] = tag
+
+    def __reduce__(self):
+        return (Tagged, (self.hex, self.__dict__["tag"]))
+
+
+class OwnState(UUID):
+    def __getstate__(self):
+        return {"wrapped": dict(self.__dict__)}
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+
+
+def test_subclass_with_own_reduce_copies_and_pickles():
+    u = Tagged("12345678123456781234567812345678", "x")
+    copies = [copy.copy(u), copy.deepcopy(u)]
+    copies += [pickle.loads(pickle.dumps(u, protocol)) for protocol in range(pickle.HIGHEST_PROTOCOL + 1)]
+    for other in copies:
+        assert type(other) is Tagged
+        assert other == u
+        assert getattr(other, "tag") == "x"
+
+
+def test_subclass_with_own_state_methods_copies_as_it_pickles():
+    u = OwnState(int=5)
+    u.__dict__["x"] = 1
+    expected = {"wrapped": {"x": 1}}
+    assert copy.copy(u).__dict__ == expected
+    assert copy.deepcopy(u).__dict__ == expected
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        assert pickle.loads(pickle.dumps(u, protocol)).__dict__ == expected
+
+
+def test_subclass_state_set_as_pickle_sets_it():
+    # Into __dict__ directly, so names a property shadows and keys that are not str come through
+    class Shadowed(UUID):
+        @property
+        def shadow(self):
+            return "property"
+
+    u = Shadowed(int=1)
+    cast(Any, u.__dict__).update({"shadow": "instance", 1: "int key"})  # Any: a key that is not str, on purpose
+    for other in (copy.copy(u), copy.deepcopy(u)):
+        assert other.__dict__ == {"shadow": "instance", 1: "int key"}
+
+
+@given(uuid_ints())
+def test_is_safe_kept_by_subclass_copies(value):
+    u = Child(int=value, is_safe=uuid.SafeUUID.safe)
+    for other in (copy.copy(u), copy.deepcopy(u), pickle.loads(pickle.dumps(u))):
+        assert type(other) is Child
+        assert other.is_safe is uuid.SafeUUID.safe
+
+
+# Parsing and arguments
+
+
+@given(uuid_ints())
+def test_urn_with_32_digits(value):
+    text = "urn:uuid:" + uuid.UUID(int=value).hex
+    assert UUID(text) == uuid.UUID(text)
+    assert UUID(text.upper()).int == value  # uuid.UUID rejects the upper-case prefix; fastuuid takes it
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        array.array("I", [1, 2, 3]),
+        array.array("d", [1.5]),
+        memoryview(b"abcdefgh").cast("I"),
+        memoryview(b""),
+        bytearray(b"name"),
+    ],
+    ids=["array-I", "array-d", "memoryview-I", "empty", "bytearray"],
+)
+@pytest.mark.parametrize("make", ["uuid3", "uuid5"])
+def test_name_based_take_any_contiguous_buffer(make, name):
+    # The name's raw bytes, as the uuid module adds them to the namespace's bytes from Python 3.12 (3.11's takes
+    # only str); computed here so that every Python checks it
+    algorithm, version = (hashlib.md5, 3) if make == "uuid3" else (hashlib.sha1, 5)
+    digest = algorithm(uuid.NAMESPACE_DNS.bytes + memoryview(name).tobytes()).digest()
+    expected = uuid.UUID(bytes=digest[:16], version=version)
+    assert getattr(fastuuid, make)(fastuuid.NAMESPACE_DNS, name) == expected
+    if sys.version_info >= (3, 12):
+        assert getattr(uuid, make)(uuid.NAMESPACE_DNS, name) == expected
+
+
+@pytest.mark.parametrize("make", ["uuid3", "uuid5"])
+def test_name_based_reject_other_names_with_type_error(make):
+    for name in (memoryview(b"abcdef")[::2], 5, None, 1.5):
+        with pytest.raises(TypeError):
+            getattr(uuid, make)(uuid.NAMESPACE_DNS, name)
+        with pytest.raises(TypeError):
+            getattr(fastuuid, make)(fastuuid.NAMESPACE_DNS, name)
+
+
+class RaisingIndex:
+    def __init__(self, error):
+        self.error = error
+
+    def __index__(self):
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error", [KeyboardInterrupt, RuntimeError, ZeroDivisionError, ValueError("mine"), OverflowError("mine")]
+)
+def test_errors_from_index_pass_through(error):
+    calls = [
+        lambda value: UUID(int=value),
+        lambda value: UUID(int=1, version=value),
+        lambda value: UUID(fields=(value, 1, 1, 1, 1, 1)),
+        lambda value: fastuuid.uuid1(node=value),
+    ]
+    # (clock_seq, uuid6()'s node and uuid8()'s blocks are masked with &, as in the uuid module, which does not call
+    # __index__)
+    for call in calls:
+        with pytest.raises(type(error) if isinstance(error, BaseException) else error) as raised:
+            call(RaisingIndex(error))
+        if isinstance(error, BaseException):
+            assert raised.value is error  # not replaced by fastuuid's own message
+
+
+def test_fields_length_checked_before_reading():
+    # As uuid.UUID: a sequence of the wrong length is refused at once, however long
+    start = time.perf_counter()
+    for fields in (range(sys.maxsize), range(sys.maxsize // 2), range(10**8), [], [1] * 7):
+        with pytest.raises(ValueError, match="fields is not a 6-tuple"):
+            UUID(fields=cast(Any, fields))
+    assert time.perf_counter() - start < 1
+
+
+def test_fields_from_any_iterable_sequence():
+    fields = uuid.UUID(int=2**100 + 12345).fields
+    assert UUID(fields=cast(Any, range(6))) == uuid.UUID(fields=cast(Any, range(6)))
+    assert UUID(fields=list(fields)).fields == fields
+
+
+def test_uuid1_checks_clock_seq_before_node_as_stdlib():
+    for make in (uuid.uuid1, fastuuid.uuid1):
+        with pytest.raises(TypeError):
+            make(node=2**48, clock_seq=cast(Any, "x"))  # Any: the type checker rightly rejects it
+
+
+def test_keywords_given_as_none_still_count_as_given():
+    # Not the call 0.14's pickles make, so not completable by __setstate__
+    for made in (
+        UUID(None, None, None, None, 0, None, is_safe=None),
+        cast(Any, UUID)(None, None, None, None, 0, version=None),
+    ):
+        with pytest.raises(TypeError, match="UUID objects are immutable"):
+            made.__setstate__(b"\x01" * 16)
+    with pytest.raises(TypeError, match="multiple values for argument 'version'"):
+        cast(Any, UUID)(None, None, None, None, 0, 4, version=None)
+    with pytest.raises(TypeError, match="unexpected keyword argument 'other'"):
+        cast(Any, UUID)(int=1, other=1)
+    assert UUID(int=1, version=None, is_safe=None) == UUID(int=1)
+
+
+def test_setstate_refuses_any_bytes_on_a_finished_uuid():
+    for state in (b"abc", bytes(16), b"\x01" * 17):
+        with pytest.raises(TypeError, match="UUID objects are immutable"):
+            UUID(int=1).__setstate__(state)
+
+
+def test_fields_longer_than_their_length_says():
+    class Lying(list):
+        def __len__(self):
+            return 6
+
+    with pytest.raises(ValueError, match="too many values to unpack"):
+        UUID(fields=Lying([1, 1, 1, 1, 1, 1, 1]))
+
+
+class Registered(UUID):
+    pass
+
+
+def test_copy_uses_a_reducer_registered_with_copyreg_as_pickle_does():
+    copyreg.pickle(Registered, lambda u: (Registered, (None, None, None, None, u.int), {"from": "dispatch"}))
+    try:
+        u = Registered(int=12)
+        for other in (copy.copy(u), copy.deepcopy(u), pickle.loads(pickle.dumps(u))):
+            assert type(other) is Registered
+            assert other == u
+            assert other.__dict__ == {"from": "dispatch"}
+    finally:
+        copyreg.dispatch_table.pop(Registered)
+
+
+class SlotsWithEmptyState(UUID):
+    __slots__ = ("a",)
+
+    def __getstate__(self):
+        return {}
+
+
+def test_empty_state_on_a_slots_only_subclass():
+    u = SlotsWithEmptyState(int=3)
+    for other in (copy.copy(u), copy.deepcopy(u), pickle.loads(pickle.dumps(u))):
+        assert type(other) is SlotsWithEmptyState
+        assert other == u
+
+
+class TakesOtherArguments(UUID):
+    def __new__(cls, value, tag):
+        return super().__new__(cls, value)
+
+    def __init__(self, value, tag):
+        pass
+
+    def __getnewargs__(self):
+        return (self.hex, "tag")
+
+
+class TakesOtherKeywords(UUID):
+    def __new__(cls, value, *, tag):
+        return super().__new__(cls, value)
+
+    def __getnewargs_ex__(self):
+        return (self.hex,), {"tag": "tag"}
+
+
+@pytest.mark.parametrize("cls", [TakesOtherArguments, TakesOtherKeywords])
+def test_subclass_new_arguments_from_getnewargs_as_stdlib(cls):
+    u = cls("12345678123456781234567812345678", tag="tag")
+    for other in (copy.copy(u), copy.deepcopy(u), pickle.loads(pickle.dumps(u))):
+        assert type(other) is cls
+        assert other == u
+
+
+class AnswersAnything(UUID):
+    def __getattr__(self, name):
+        return None
+
+
+def test_subclass_getattr_not_asked_for_getnewargs_as_stdlib():
+    # Python looks special methods up on the class, so __getattr__ is not asked for __getnewargs__
+    u = AnswersAnything(int=1)
+    for other in (copy.copy(u), copy.deepcopy(u), pickle.loads(pickle.dumps(u))):
+        assert type(other) is AnswersAnything
+        assert other == u
+
+
+def test_copy_reconstruct_has_the_signature_subclass_copies_use():
+    # fastuuid copies subclass instances through this private function, as copy.copy and copy.deepcopy do
+    parameters = list(inspect.signature(getattr(copy, "_reconstruct")).parameters)
+    assert parameters[:7] == ["x", "memo", "func", "args", "state", "listiter", "dictiter"]

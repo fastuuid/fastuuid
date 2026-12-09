@@ -3,7 +3,7 @@ name = "fastuuid"
 version = "0.15.0"
 authors = ["Omer Katz <omer.drow@gmail.com>"]
 license = "BSD-3-Clause"
-description = "Python bindings to Rust's UUID library."
+description = "A fast drop-in alternative to Python's uuid module, written in Rust."
 edition = "2024"
 # uuid 1.29 needs 1.89; stated so a source build with an older Rust fails with a clear message
 rust-version = "1.89"
@@ -19,15 +19,16 @@ crate-type = ["cdylib"]
 # The operating system's random source, as the uuid crate uses for uuid4(): safe across fork()
 getrandom = "0.4"
 
+# maturin sets PYO3_BUILD_EXTENSION_MODULE when it builds the extension, which replaces PyO3's deprecated
+# "extension-module" feature: without the feature, `cargo test` links libpython and runs.
 [dependencies.pyo3]
 version = "0.30"
-features = ["extension-module"]
 
 [build-dependencies]
 pyo3-build-config = "0.30"
 
 [dependencies.uuid]
-version = "1.23"
+version = "1.29"
 features = ["v1", "v3", "v5", "v6"]
 
 [profile.release]

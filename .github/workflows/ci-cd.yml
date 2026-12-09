@@ -14,12 +14,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-python@v6
+        # The Python PyO3 builds against. `cargo test` links the test binary with libpython, which this one ships as a
+        # shared library; the system Python may not.
+        with:
+          python-version: '3.14'
       - name: Rust format and lints
         # Warnings fail CI here, rather than `#![deny(warnings)]` in the source, so that a newer compiler or dependency
         # deprecation does not break users building from the source distribution.
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
+      - name: Rust unit tests
+        # The version 7 and version 1 sequences driven with chosen clocks: counter overflow, clocks going back, limits
+        run: cargo test --locked
       - name: Python format, lints and types
         run: |
           uv run --locked --python 3.14 ruff format --check .

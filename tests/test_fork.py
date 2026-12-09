@@ -66,7 +66,7 @@ def test_fork_while_other_threads_make_uuids(make):
     stop = threading.Event()
 
     def churn():
-        # Large batches: long stretches without the GIL, in which this thread can fork
+        # Large batches: they release the GIL for each chunk of random bytes, when this thread can fork
         while not stop.is_set():
             fastuuid.uuid7_bulk(50_000)
             fastuuid.uuid4_bulk(50_000)

@@ -17,8 +17,10 @@ Supported on CPython 3.11 to 3.15, including the free-threaded builds of 3.14 an
 pip install fastuuid
 ```
 
-Wheels are published for Linux (x86-64, i686, aarch64 and armv7; glibc and musl 1.2+), macOS (Intel, Apple silicon
-and universal2) and Windows (x64, x86 and Arm64). Elsewhere pip builds from source, which needs Rust 1.89 or newer.
+Wheels are published for Linux (x86-64, aarch64 and armv7 with glibc or musl 1.2+, and 32-bit x86 with musl), macOS
+(Intel, Apple silicon and universal2) and Windows (x64, x86 and Arm64). Elsewhere pip builds from source, which needs
+Rust 1.89 or newer; [open an issue](https://github.com/fastuuid/fastuuid/issues) to ask for wheels for another
+platform.
 
 ## Usage
 

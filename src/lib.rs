@@ -28,6 +28,10 @@ static LAST_V1_TICKS: AtomicU64 = AtomicU64::new(0);
 /// A caller may fix the clock_seq and node, leaving the timestamp as all that tells two UUIDs apart. Without this,
 /// two threads reading the clock within the same 100ns produce the same UUID, which free-threaded Python makes
 /// likely: nothing then stops the calls running at the same moment.
+///
+/// Not the uuid crate's `Timestamp::now(context)`: it panics when the clock reads before 1970, it does not keep the
+/// timestamps of a process apart (its `ContextV1` varies the clock sequence instead, which a caller's fixed
+/// `clock_seq` overrides), and that context is a process-wide counter that forked children continue.
 fn next_v1_ticks() -> u64 {
     // A clock set before 1970 is still well after the Gregorian epoch of 1582, so count back from the offset rather
     // than failing: CPython's uuid1() works there too.
@@ -129,6 +133,10 @@ fn clock_seq_or_random(clock_seq: Option<&Bound<PyAny>>) -> PyResult<u16> {
 ///
 /// An atomic rather than a lock: a lock taken while another thread forks stays taken in the child, whose next
 /// uuid7() would then wait forever. The bulk functions run without the GIL, so that can happen on any Python.
+///
+/// For that reason not the uuid crate's `Uuid::now_v7()`, whose shared `ContextV7` sits behind a `Mutex`. It also
+/// panics when the clock reads before 1970, and takes random bytes for each UUID itself, where the bulk functions
+/// fetch them from the OS a chunk at a time.
 static LAST_V7: AtomicU64 = AtomicU64::new(V7_UNSET);
 /// No version 7 UUID made yet. Not a state that can occur before the year 10889.
 const V7_UNSET: u64 = u64::MAX;
@@ -213,9 +221,11 @@ fn new_v4(random: [u8; 16]) -> Uuid {
 // Randomness, arguments, bulk
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Random bytes from the operating system (getrandom). Not from a user-space generator such as rand's ThreadRng: from
-/// rand 0.9 that is not reseeded after fork(), so a forked child (multiprocessing, gunicorn, celery) would repeat its
-/// parent's values. A failure is an `OSError`, not a panic, which Python would see as a `BaseException`.
+/// Random bytes from the operating system (getrandom). Not from a user-space generator such as rand's ThreadRng (the
+/// uuid crate's `fast-rng` feature): from rand 0.9 that is not reseeded after fork(), so a forked child
+/// (multiprocessing, gunicorn, celery) would repeat its parent's values. Called directly rather than through the uuid
+/// crate's `rng` feature, so that the bulk functions can fetch many UUIDs' bytes in one call, and a failure is an
+/// `OSError`, not a panic, which Python would see as a `BaseException`.
 fn os_random<const N: usize>() -> PyResult<[u8; N]> {
     let mut bytes = [0u8; N];
     fill_random(&mut bytes)?;

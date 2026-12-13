@@ -16,8 +16,8 @@ are shortcuts for the commands below (`just --list`).
 the development tools:
 
 ```bash
-uv run pytest                                # all tests, benchmarks included  (just pytest)
-uv run pytest --benchmark-disable -k pickle  # any pytest arguments            (just pytest ...)
+uv run pytest                                # all tests, benchmarks included  (just test)
+uv run pytest --benchmark-disable -k pickle  # any pytest arguments            (just test ...)
 uv run ruff format . && uv run ruff check .  # (just format writes the fixes)
 uv run ty check                              # type-checks the tests against fastuuid.pyi
 cargo fmt && cargo clippy --all-targets -- -D warnings
@@ -28,15 +28,18 @@ cargo test                                   # Rust unit tests; PYO3_PYTHON=path
 
 [nox](https://nox.thea.codes/) runs the sessions in `noxfile.py`, the same ones CI runs: the tests on each supported
 Python (3.11 to 3.15, and 3.14t and 3.15t without the GIL), ruff, ty for each Python version, and the Rust checks
-built with and without the GIL. Each Python gets its own environment under `.nox/`, so switching between them rebuilds nothing; uv
-installs any Python that is missing. nox comes from its own dependency group, so running it does not build fastuuid into `.venv`:
+built with and without the GIL. The benchmarks run there once each as plain tests, without timing them: pass
+`-- --benchmark-enable` to measure. Each Python gets its own environment under `.nox/`, so switching between them
+rebuilds nothing; uv installs any Python that is missing. nox comes from its own dependency group, so running it does
+not build fastuuid into `.venv`:
 
 ```bash
-uv run --only-group nox nox -r                       # everything                      (just qa)
-uv run --only-group nox nox -r -s tests              # the tests on every Python       (just test)
-uv run --only-group nox nox -r -s tests-3.11 -- -x   # one Python, arguments to pytest (just test 3.11 -x)
-uv run --only-group nox nox -r -s lint rust          # ruff, ty and the Rust checks    (just lint, just rust)
-uv run --only-group nox nox --list                   # the sessions                    (just sessions)
+uv run --only-group nox nox -r                          # everything                      (just qa)
+uv run --only-group nox nox -r -s lint rust tests-3.11  # all, but tests on one Python    (just qa 3.11)
+uv run --only-group nox nox -r -s tests                 # the tests on every Python       (just test-all)
+uv run --only-group nox nox -r -s tests-3.11 -- -x      # one Python, arguments to pytest (just test-on 3.11 -x)
+uv run --only-group nox nox -r -s lint rust             # ruff, ty and the Rust checks    (just lint, just rust)
+uv run --only-group nox nox --list                      # the sessions                    (just sessions)
 ```
 
 `-r` keeps the environments between runs, reinstalling fastuuid into them when the sources change.

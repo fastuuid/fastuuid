@@ -3,7 +3,8 @@
 For one Python, `uv run pytest` in the project's `.venv` is quicker; nox is for the whole set, each in its own
 environment under `.nox/`, kept between runs with `-r`. CONTRIBUTING.md has the details; `just --list` the shortcuts.
 
-- `tests-3.11` ... `tests-3.15t`: pytest, passing on any arguments after `--` (`nox -s tests-3.11 -- -k pickle`)
+- `tests-3.11` ... `tests-3.15t`: pytest, passing on any arguments after `--` (`nox -s tests-3.11 -- -k pickle`);
+  the benchmarks run once each, unmeasured
 - `lint`: ruff, and ty for each Python version
 - `rust(gil)`, `rust(free-threaded)`: rustfmt, clippy and the Rust unit tests, built against a Python with and one
   without the GIL, as the code differs between them
@@ -44,7 +45,9 @@ def tests(session: nox.Session) -> None:
         f"--python={_uv_python(session, version)}",
         env={"UV_PROJECT_ENVIRONMENT": session.virtualenv.location},
     )
-    session.run("pytest", *session.posargs)
+    # The benchmarks run once each, as plain tests: their timings are for one Python at a time (`uv run pytest
+    # tests/test_benchmarks.py`), and measuring on every Python would take minutes. `-- --benchmark-enable` measures.
+    session.run("pytest", "--benchmark-disable", *session.posargs)
 
 
 @nox.session(python=LINT_PYTHON)

@@ -9,9 +9,10 @@ VARIANT_MASK = 0b11 << 62  # the two bits of the RFC 4122 / RFC 9562 variant
 RFC_VARIANT = 0b10 << 62
 ALL_BITS = 2**128 - 1
 
-# Characters to edit UUID strings with: hex digits, the other characters of the accepted forms, and characters that
-# Python's int() tolerates (space, sign, underscore, a non-ASCII digit) which a UUID string must not contain.
-EDIT_CHARACTERS = "0123456789abcdefABCDEFgG-{}:urnUUID _+\n１"
+# What to put into UUID strings to edit them: hex digits, the other characters and pieces of the accepted forms, what
+# Python's int() tolerates (space, sign, underscore, a non-ASCII digit) which a UUID string must not contain, a lone
+# surrogate, and nothing, which deletes a character.
+EDITS = [*"0123456789abcdefABCDEFgG-{}:urnUUID _+\n\x00é１", "urn:", "uuid:", "urn:uuid:", "0x", "\ud800", ""]
 
 
 @st.composite
@@ -35,23 +36,22 @@ def std_uuids():
     return uuid_ints().map(lambda value: uuid.UUID(int=value))
 
 
+def _any_case(draw, text):
+    upper = draw(st.lists(st.booleans(), min_size=len(text), max_size=len(text)))
+    return "".join(c.upper() if up else c for c, up in zip(text, upper, strict=True))
+
+
 @st.composite
 def uuid_strings(draw):
-    """A UUID in one of the forms uuid.UUID reads, then sometimes edited: characters changed, removed or added."""
+    """A UUID in one of the forms fastuuid reads, the urn: prefix in any case, then sometimes edited: characters
+    changed, removed or added."""
     u = uuid.UUID(int=draw(uuid_ints()))
-    text = draw(
-        st.sampled_from(
-            [str(u), str(u).upper(), u.hex, u.hex.upper(), "{" + str(u) + "}", "{" + u.hex + "}", u.urn, u.urn.upper()]
-        )
-    )
-    for _ in range(draw(st.integers(0, 3))):
-        position = draw(st.integers(0, len(text)))
-        character = draw(st.sampled_from(EDIT_CHARACTERS) | st.characters())
-        edit = draw(st.sampled_from(["replace", "delete", "insert"]))
-        if edit == "replace":
-            text = text[:position] + character + text[position + 1 :]
-        elif edit == "delete":
-            text = text[:position] + text[position + 1 :]
-        else:
-            text = text[:position] + character + text[position:]
+    body = draw(st.sampled_from([u.hex, str(u)]))
+    before, after = draw(st.sampled_from([("", ""), ("{", "}"), ("urn:uuid:", "")]))
+    text = _any_case(draw, before) + draw(st.sampled_from([body, body.upper()])) + after
+    for _ in range(draw(st.sampled_from([0, 0, 1, 2, 3]))):
+        # The ends often: that is where prefixes and braces are
+        position = draw(st.sampled_from([0, len(text)]) | st.integers(0, len(text)))
+        replaced = draw(st.sampled_from([0, 1]))
+        text = text[:position] + draw(st.sampled_from(EDITS) | st.characters()) + text[position + replaced :]
     return text

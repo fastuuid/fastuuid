@@ -1,4 +1,5 @@
 import pickle
+import re
 import subprocess
 import sys
 import time
@@ -63,11 +64,12 @@ def _fields_with_one_out_of_range(index):
 
 @pytest.mark.parametrize("index", range(6))
 def test_field_out_of_range(index):
-    message = rf"field {index + 1} out of range \(need a {FIELD_BITS[index]}-bit value\)"
-
     @given(_fields_with_one_out_of_range(index))
     def check(fields):
-        with pytest.raises(ValueError, match=message):
+        # The uuid module's message, word for word
+        with pytest.raises(ValueError) as expected:
+            uuid.UUID(fields=fields)
+        with pytest.raises(ValueError, match=f"^{re.escape(str(expected.value))}$"):
             UUID(fields=fields)
 
     check()

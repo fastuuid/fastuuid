@@ -3,6 +3,9 @@
 import os
 import pickle
 import signal
+import subprocess
+import sys
+import sysconfig
 import threading
 import time
 
@@ -101,3 +104,84 @@ def test_fork_while_other_threads_make_uuids(make):
         stop.set()
         for thread in churners:
             thread.join()
+
+
+# For a fresh process, as each place is used for the first time only once in one
+FORK_DURING_FIRST_USE = """
+import functools, operator, os, signal, sys, threading, time, uuid, warnings
+import fastuuid
+
+warnings.simplefilter("ignore", DeprecationWarning)
+
+
+class Sub(fastuuid.UUID):
+    pass
+
+
+class HasBytes:
+    bytes = bytes(16)
+
+
+case, p = sys.argv[1], functools.partial
+# Made from hex: making one from an int would be a first use too
+u = fastuuid.UUID("5" * 32)
+# C callables, so that no bytecode, where the interpreter may hand over the GIL, runs before fastuuid's code
+first_use = {
+    "equals-stdlib": p(operator.eq, u, uuid.UUID(int=5)),
+    "int": p(getattr, u, "int"),
+    "type-error": p(fastuuid.UUID, 5),
+    "copy-subclass": Sub("5" * 32).__copy__,
+    "uuid3-bytes": p(fastuuid.uuid3, HasBytes(), "name"),
+}[case]
+
+
+# The thread lets this one go on, then stays in one long C call, so that this one has waited for the GIL for longer
+# than the switch interval when the first use releases it: the GIL is then handed over, and this thread forks. Nothing
+# from there to os.fork() may release it.
+def work():
+    try:
+        list(map(operator.call, chain))
+    except TypeError:
+        if case != "type-error":
+            raise
+
+
+go = threading.Lock()
+go.acquire()
+chain = (go.release, p(sum, range(4_000_000)), first_use)
+thread = threading.Thread(target=work)
+thread.start()
+go.acquire()
+pid = os.fork()
+if pid == 0:
+    code = 1
+    try:
+        first_use()
+        code = 0
+    except TypeError:
+        code = 0 if case == "type-error" else 1
+    finally:
+        os._exit(code)
+thread.join()
+deadline = time.monotonic() + 30
+while not (done := os.waitpid(pid, os.WNOHANG))[0]:
+    if time.monotonic() > deadline:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        sys.exit("the forked child hung")
+    time.sleep(0.005)
+sys.exit("the forked child failed" if done[1] else 0)
+"""
+
+
+@pytest.mark.skipif(
+    bool(sysconfig.get_config_var("Py_GIL_DISABLED")),
+    reason="the fork is timed by handing over the GIL, so without one it would prove nothing",
+)
+@pytest.mark.parametrize("case", ["equals-stdlib", "int", "type-error", "copy-subclass", "uuid3-bytes"])
+def test_fork_during_the_first_use(case):
+    # A fork while another thread was looking something up for the first time (an interned name, say) left the child
+    # waiting for that lookup for ever
+    command = [sys.executable, "-c", FORK_DURING_FIRST_USE, case]
+    run = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr

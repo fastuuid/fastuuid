@@ -107,6 +107,7 @@ def test_shared_uuid_used_from_many_threads():
     assert shared.int == 12345
 
 
+@pytest.mark.skipif(FREE_THREADED, reason="guards against giving up the GIL for each chunk")
 def test_bulk_call_not_slowed_by_a_busy_thread():
     # A bulk call that gave up the GIL for each chunk of random bytes waited for it back after each, up to the 5 ms
     # switch interval while another thread was busy: about 18 times slower for a million UUIDs.

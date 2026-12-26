@@ -273,18 +273,22 @@ def test_bad_version_as_stdlib(value, version):
             cls(int=value, version=version)
 
 
+# Every string fastuuid reads: 32 hex digits, plain or hyphenated, alone, in braces or after urn:uuid: in any case
+_DIGITS = r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"
+ACCEPTED_STRING = re.compile(rf"\{{{_DIGITS}\}}|(?:(?i:urn:uuid:))?{_DIGITS}", re.ASCII)
+
+
 @given(uuid_strings())
-def test_strings_read_only_as_stdlib_reads_them(text):
-    # fastuuid is stricter than uuid.UUID (see the README), so it may reject a string the standard library reads, but
-    # any string it reads, the standard library must read as the same UUID.
-    try:
-        fast = UUID(text)
-    except ValueError:
+def test_strings_read_exactly_the_documented_forms(text):
+    # Both ways: nothing else is read (fastuuid is stricter than uuid.UUID, see the README), none of these is refused,
+    # and they are read as the standard library reads them
+    if not ACCEPTED_STRING.fullmatch(text):
+        with pytest.raises(ValueError, match="^badly formed hexadecimal UUID string$"):
+            UUID(text)
         return
     # fastuuid reads the urn: prefix in any case, uuid.UUID only in lower case
-    if text[:9].lower() == "urn:uuid:":
-        text = "urn:uuid:" + text[9:]
-    assert fast.int == uuid.UUID(text).int
+    lowered = "urn:uuid:" + text[9:] if text[:9].lower() == "urn:uuid:" else text
+    assert UUID(text).int == uuid.UUID(lowered).int
 
 
 def test_documented_parse_differences():
@@ -773,8 +777,7 @@ def test_subclass_init_may_call_super_init_as_with_stdlib():
 @pytest.mark.parametrize("cls", [Child, WithInit, WithSlots])
 def test_subclass_copies_and_pickles_keep_class_and_attributes(cls):
     u = cls("12345678123456781234567812345678")
-    # Attributes set past __setattr__, which refuses, as for uuid.UUID (object.__setattr__ would do on Python 3.12 on,
-    # but 3.11's refuses a type with __setattr__ in C)
+    # Attributes set past __setattr__, which refuses, as for uuid.UUID
     if cls is WithSlots:
         getattr(WithSlots, "extra").__set__(u, [1, 2])
     else:

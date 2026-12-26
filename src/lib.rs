@@ -1,13 +1,15 @@
 use pyo3::class::basic::CompareOp;
 use pyo3::exceptions::{
-    PyBufferError, PyMemoryError, PyOSError, PyRuntimeError, PyTypeError, PyValueError,
+    PyBufferError, PyImportError, PyMemoryError, PyOSError, PyOverflowError, PyRuntimeError,
+    PyTypeError, PyValueError,
 };
 use pyo3::ffi;
-use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyInt, PyList, PyString, PyTuple, PyType};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use pyo3::type_object::PyTypeInfo;
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyInt, PyList, PyString, PyTuple, PyType};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::{Builder, Timestamp, Uuid, Variant, Version};
 
@@ -51,9 +53,9 @@ fn advance_v1(last_ticks: &AtomicU64, now: u64) -> u64 {
     advance(last_ticks, |last| now.max(last + 1))
 }
 
-/// Replace the value of `atomic` with `next` of it, and return the new value. A compare-and-swap loop: if another
-/// thread changed the value since it was read, read it again and retry, so that threads racing here each get their
-/// own value. Relaxed: the value is the only data shared.
+/// Replace the value of `atomic` with `next` applied to it, and return the new value. A compare-and-swap loop: if
+/// another thread changed the value since it was read, read it again and retry, so that threads racing here each get
+/// their own value. Relaxed: the value is the only data shared.
 fn advance(atomic: &AtomicU64, next: impl Fn(u64) -> u64) -> u64 {
     let mut last = atomic.load(Ordering::Relaxed);
     loop {
@@ -132,9 +134,9 @@ fn clock_seq_or_random(clock_seq: Option<&Bound<PyAny>>) -> PyResult<u16> {
 /// every thread, so that version 7 UUIDs from the process increase in the order they are made.
 ///
 /// An atomic rather than a lock: a lock taken while another thread forks stays taken in the child, whose next
-/// uuid7() would then wait forever. The bulk functions run without the GIL, so that can happen on any Python.
+/// uuid7() would then wait forever.
 ///
-/// For that reason not the uuid crate's `Uuid::now_v7()`, whose shared `ContextV7` sits behind a `Mutex`. It also
+/// For that reason, not the uuid crate's `Uuid::now_v7()`, whose shared `ContextV7` sits behind a `Mutex`. It also
 /// panics when the clock reads before 1970, and takes random bytes for each UUID itself, where the bulk functions
 /// fetch them from the OS a chunk at a time.
 static LAST_V7: AtomicU64 = AtomicU64::new(V7_UNSET);
@@ -246,7 +248,8 @@ const BULK_CHUNK: usize = 1024;
 /// Every allocation can fail without crashing: the list is made first at its full length (`MemoryError` if Python
 /// cannot), then filled, and each object `make` makes can fail with `MemoryError` too, which drops what was made.
 /// Objects go straight into the list, with no intermediate Rust copy of them all. The random bytes come from the OS
-/// a chunk at a time, without the GIL, and Ctrl-C is checked between chunks.
+/// a chunk at a time (detached from the interpreter on free-threaded Python only), and Ctrl-C is checked between
+/// chunks.
 fn bulk<'py>(
     py: Python<'py>,
     n: usize,
@@ -348,8 +351,8 @@ const FIELDS: [(u32, &str); 6] = [
     (32, "field 1 out of range (need a 32-bit value)"),
     (16, "field 2 out of range (need a 16-bit value)"),
     (16, "field 3 out of range (need a 16-bit value)"),
-    (8, "field 4 out of range (need a 8-bit value)"),
-    (8, "field 5 out of range (need a 8-bit value)"),
+    (8, "field 4 out of range (need an 8-bit value)"),
+    (8, "field 5 out of range (need an 8-bit value)"),
     (48, "field 6 out of range (need a 48-bit value)"),
 ];
 
@@ -360,10 +363,25 @@ fn masked(value: &Bound<PyAny>, mask: u64) -> PyResult<u64> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The standard library objects fastuuid uses, looked up once when it is imported
+// The standard library objects and attribute names fastuuid uses, looked up once when it is imported
 // ---------------------------------------------------------------------------------------------------------------
 
+/// Interned attribute names, for what `intern!` would do on first use: see `IMPORTS`.
+struct Names {
+    int: Py<PyString>,
+    bytes: Py<PyString>,
+    name: Py<PyString>,
+    eq: Py<PyString>,
+    init: Py<PyString>,
+    getstate: Py<PyString>,
+    getnewargs_ex: Py<PyString>,
+    getnewargs: Py<PyString>,
+    dict: Py<PyString>,
+    reduce_ex: Py<PyString>,
+}
+
 struct Imports {
+    names: Names,
     /// `uuid.UUID`
     stdlib_uuid: Py<PyType>,
     /// `uuid.SafeUUID`
@@ -374,20 +392,43 @@ struct Imports {
     /// `copyreg.__newobj__` and `copyreg.__newobj_ex__`, for pickling
     newobj: Py<PyAny>,
     newobj_ex: Py<PyAny>,
-    /// `copyreg.dispatch_table` (the dict itself, which `copyreg.pickle()` adds to) and `copy._reconstruct`, for
-    /// copying subclass instances
+    /// `copyreg.dispatch_table` (the dict itself, which `copyreg.pickle()` adds to), for copying subclass instances
     dispatch_table: Py<PyDict>,
-    reconstruct: Py<PyAny>,
 }
 
-// Filled by the module's init, so never filled later on a call: a once-lock filled on a call into Python could be
-// left half-filled in a child forked meanwhile, which would then wait for it forever.
+// Filled by the module's init, never on a call. PyO3's once-cells (`PyOnceLock`, and so `intern!`) detach from the
+// interpreter while they are filled: a fork by another thread then leaves the cell half-filled in the child, which
+// would wait for it forever. So no `intern!` (clippy.toml), and the init also fills PyO3's own cells that our calls
+// reach (those for UUID's type and freelist by making the constants).
 static IMPORTS: PyOnceLock<Imports> = PyOnceLock::new();
 
 fn imports(py: Python<'_>) -> PyResult<&Imports> {
     IMPORTS
         .get(py)
         .ok_or_else(|| PyRuntimeError::new_err("fastuuid was not initialised"))
+}
+
+/// The ID of the interpreter that imported fastuuid first; IDs are not used twice.
+static INTERPRETER: AtomicI64 = AtomicI64::new(NO_INTERPRETER);
+const NO_INTERPRETER: i64 = -1;
+
+/// `ImportError` in any interpreter but the first to import fastuuid. The statics, `IMPORTS` and UUID's type among
+/// them, hold that one's objects: in another, comparing with its `uuid.UUID` gave wrong results. PyO3 checks this for
+/// submodules only, and CPython (from 3.12) refuses only subinterpreters with their own GIL.
+fn refuse_other_interpreters() -> PyResult<()> {
+    // SAFETY: called from the module's init, so attached to an interpreter
+    let current = unsafe { ffi::PyInterpreterState_GetID(ffi::PyInterpreterState_Get()) };
+    match INTERPRETER.compare_exchange(
+        NO_INTERPRETER,
+        current,
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    ) {
+        Err(first) if first != current => Err(PyImportError::new_err(
+            "fastuuid does not support subinterpreters: another interpreter in this process has imported it",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The value of `other` if it is a UUID, fastuuid's or the standard library's (or a subclass of either).
@@ -397,7 +438,19 @@ fn uuid_value(other: &Bound<PyAny>) -> PyResult<Option<u128>> {
     }
     let py = other.py();
     if other.is_instance(imports(py)?.stdlib_uuid.bind(py))? {
-        return Ok(Some(other.getattr(intern!(py, "int"))?.extract::<u128>()?));
+        // Something that only claims to be a uuid.UUID, such as Mock(spec=uuid.UUID), may have an `int` that is no
+        // 128-bit int: not a UUID then
+        let int = other.getattr(&imports(py)?.names.int)?;
+        // Checked by type first: a MagicMock has an `__index__`, which would read as 1
+        if !int.is_instance_of::<PyInt>() {
+            return Ok(None);
+        }
+        return int.extract::<u128>().map(Some).or_else(|err| {
+            let not_128_bits = err.is_instance_of::<PyTypeError>(py)
+                || err.is_instance_of::<PyOverflowError>(py)
+                || err.is_instance_of::<PyValueError>(py); // a negative int, from Python 3.14
+            if not_128_bits { Ok(None) } else { Err(err) }
+        });
     }
     Ok(None)
 }
@@ -519,7 +572,87 @@ fn subclass_state<'py>(slf: &Bound<'py, UUID>) -> PyResult<Bound<'py, PyAny>> {
     if !is_subclass_instance(slf) {
         return Ok(py.None().into_bound(py));
     }
-    slf.call_method0(intern!(py, "__getstate__"))
+    slf.call_method0(&imports(py)?.names.getstate)
+}
+
+/// The `tp_alloc` UUID's type had before `alloc_untracked` replaced it.
+static TYPE_ALLOC: OnceLock<ffi::allocfunc> = OnceLock::new();
+
+/// Stop the garbage collector from tracking new `UUID` objects, as it did not track fastuuid 0.14's: tracked, a
+/// million live UUIDs made each full collection walk them all. Every way of making one allocates through the type's
+/// `tp_alloc`, so that is wrapped, once per process: a later call does not wrap the wrapper.
+fn untrack_new_uuids(uuid_type: &Bound<'_, PyType>) {
+    let uuid_type = uuid_type.as_type_ptr();
+    // SAFETY: a valid type object, written by the first call only, from the module's first init, before any other code
+    // has the type, so nothing allocates meanwhile. TYPE_ALLOC is set before the slot calls alloc_untracked.
+    unsafe {
+        if let Some(alloc) = (*uuid_type).tp_alloc
+            && TYPE_ALLOC.set(alloc).is_ok()
+        {
+            (*uuid_type).tp_alloc = Some(alloc_untracked);
+            // Its own tp_free, so that CPython refuses to change an instance's `__class__` to a subclass, which would
+            // leave an untracked subclass instance. With the GIL, PyO3's freelist gives the type its own already.
+            #[cfg(Py_GIL_DISABLED)]
+            {
+                (*uuid_type).tp_free = Some(free);
+            }
+        }
+    }
+}
+
+/// UUID's `tp_free` on free-threaded Python: see `untrack_new_uuids`.
+#[cfg(Py_GIL_DISABLED)]
+unsafe extern "C" fn free(object: *mut std::ffi::c_void) {
+    // SAFETY: the type's tp_dealloc passes the object it is done with, which its tp_alloc allocated for the collector
+    unsafe { ffi::PyObject_GC_Del(object) }
+}
+
+/// UUID's `tp_alloc`: the original one, then, for an exact `UUID`, `PyObject_GC_UnTrack`. A Python subclass gets
+/// `PyType_GenericAlloc` from CPython and stays tracked; the check is for a C subclass, which would inherit this.
+unsafe extern "C" fn alloc_untracked(
+    subtype: *mut ffi::PyTypeObject,
+    nitems: ffi::Py_ssize_t,
+) -> *mut ffi::PyObject {
+    let alloc = TYPE_ALLOC
+        .get()
+        .copied()
+        .unwrap_or(ffi::PyType_GenericAlloc);
+    // SAFETY: CPython and PyO3 call tp_alloc attached to the interpreter, with a valid type, and the original takes
+    // the same arguments. The object is new, so only this thread has it. An exact UUID refers to no Python object but
+    // its type, so it can be part of no cycle the collector must break. UnTrack does nothing to an untracked object,
+    // as one from PyO3's freelist is, and as PyO3's dealloc relies on when it untracks one again.
+    unsafe {
+        let object = alloc(subtype, nitems);
+        if !object.is_null() && subtype == UUID::type_object_raw(Python::assume_attached()) {
+            ffi::PyObject_GC_UnTrack(object.cast());
+        }
+        object
+    }
+}
+
+/// `UUID.__setattr__` and `UUID.__delattr__`: no attribute can be set, on subclasses too, as for `uuid.UUID`, or
+/// deleted, which `uuid.UUID` does not prevent.
+///
+/// Set on the class by the module's init, not in `#[pymethods]`, which would fill the C slot `tp_setattro`: CPython
+/// 3.11 and 3.12 refuse `object.__setattr__` on an object whose class fills that slot in C, so a subclass could not
+/// set its attributes past this, as subclasses of `uuid.UUID` do. A builtin function does not bind to the instance,
+/// so these get only the name (and value), which they ignore.
+fn forbid_attribute_changes(uuid_type: &Bound<'_, PyType>) -> PyResult<()> {
+    #[pyfunction]
+    #[pyo3(name = "__setattr__", signature = (*_args))]
+    fn set_attribute(_args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        Err(PyTypeError::new_err("UUID objects are immutable"))
+    }
+
+    #[pyfunction]
+    #[pyo3(name = "__delattr__", signature = (*_args))]
+    fn delete_attribute(_args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        Err(PyTypeError::new_err("UUID objects are immutable"))
+    }
+
+    let py = uuid_type.py();
+    uuid_type.setattr("__setattr__", wrap_pyfunction!(set_attribute, py)?)?;
+    uuid_type.setattr("__delattr__", wrap_pyfunction!(delete_attribute, py)?)
 }
 
 /// fastuuid: a fast replacement for most of Python's `uuid` module, in Rust.
@@ -534,11 +667,35 @@ mod fastuuid {
 
     #[pymodule_init]
     fn init(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        // First, before anything is stored for the process
+        refuse_other_interpreters()?;
         let py = m.py();
+        // PyO3's own cells (see IMPORTS): the one for PanicException, which every PyErr::fetch looks at, and the one
+        // for int conversions of u128 (Python 3.14 on). Two more are filled below, once UUID works.
+        py.get_type::<pyo3::panic::PanicException>();
+        u128::MAX.into_pyobject(py)?;
+        // Where the getrandom system call is missing, the getrandom crate opens /dev/urandom on first use, behind a
+        // lock that a fork can catch if the thread is detached, as `bulk` is on free-threaded Python only. An error
+        // is left for the call that needs the bytes.
+        #[cfg(Py_GIL_DISABLED)]
+        let _ = os_random::<1>();
         let uuid_module = py.import("uuid")?;
         let copyreg = py.import("copyreg")?;
         let variant = |name| uuid_module.getattr(name).map(Bound::unbind);
+        let intern = |name| PyString::intern(py, name).unbind();
         let imported = Imports {
+            names: Names {
+                int: intern("int"),
+                bytes: intern("bytes"),
+                name: intern("name"),
+                eq: intern("__eq__"),
+                init: intern("__init__"),
+                getstate: intern("__getstate__"),
+                getnewargs_ex: intern("__getnewargs_ex__"),
+                getnewargs: intern("__getnewargs__"),
+                dict: intern("__dict__"),
+                reduce_ex: intern("__reduce_ex__"),
+            },
             stdlib_uuid: uuid_module.getattr("UUID")?.cast_into::<PyType>()?.unbind(),
             safe_uuid: uuid_module
                 .getattr("SafeUUID")?
@@ -556,10 +713,19 @@ mod fastuuid {
                 .getattr("dispatch_table")?
                 .cast_into::<PyDict>()?
                 .unbind(),
-            reconstruct: py.import("copy")?.getattr("_reconstruct")?.unbind(),
         };
+        // Imported now, so that copying a subclass instance does not import it for the first time
+        py.import("copy")?;
         // A second init (a reload) finds them already set, to the same objects
         let _ = IMPORTS.set(py, imported);
+        // Changes to the class, safe to make again, so that an import after a failed one still makes them all. Before
+        // the constants are made, so that they are untracked as every UUID is.
+        let uuid_type = py.get_type::<UUID>();
+        untrack_new_uuids(&uuid_type);
+        forbid_attribute_changes(&uuid_type)?;
+        // An argument of the wrong type, for the last two cells: the name `add_note`, with which PyO3 notes the
+        // argument's name on the error, and the `Once` it passes when it first makes such an error's object
+        let _ = uuid_type.call1((0,));
         let imported = imports(py)?;
 
         m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -739,7 +905,7 @@ mod fastuuid {
                 Some(is_safe) => {
                     let member = imports(py)?.safe_uuid.bind(py).call1((is_safe,))?;
                     match member
-                        .getattr(intern!(py, "name"))?
+                        .getattr(&imports(py)?.names.name)?
                         .extract::<String>()?
                         .as_str()
                     {
@@ -753,18 +919,39 @@ mod fastuuid {
             Ok(UUID::new_value(handle, is_safe, old_pickle))
         }
 
-        /// Takes any arguments and does nothing: the object is made by `__new__`. A subclass's `__init__` may call
+        /// Takes any arguments and changes nothing: the object is made by `__new__`. A subclass's `__init__` may call
         /// `super().__init__(...)` with the constructor's arguments, as with `uuid.UUID`.
-        #[pyo3(signature = (*_args, **_kwargs))]
-        fn __init__(&self, _args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) {}
-
-        /// As `uuid.UUID`: no attribute can be set or deleted, on subclasses too.
-        fn __setattr__(&self, _name: &Bound<'_, PyAny>, _value: &Bound<'_, PyAny>) -> PyResult<()> {
-            Err(PyTypeError::new_err("UUID objects are immutable"))
-        }
-
-        fn __delattr__(&self, _name: &Bound<'_, PyAny>) -> PyResult<()> {
-            Err(PyTypeError::new_err("UUID objects are immutable"))
+        ///
+        /// The value is fixed by then, so a subclass's `__init__` passing arguments that would give another one (or
+        /// another `is_safe`) is an error, not ignored.
+        #[pyo3(signature = (*args, **kwargs))]
+        fn __init__(
+            slf: &Bound<'_, Self>,
+            args: &Bound<'_, PyTuple>,
+            kwargs: Option<&Bound<'_, PyDict>>,
+        ) -> PyResult<()> {
+            if !is_subclass_instance(slf)
+                || (args.is_empty() && kwargs.is_none_or(|kwargs| kwargs.is_empty()))
+            {
+                return Ok(());
+            }
+            // A subclass that overrides only __new__ gets here with that __new__'s arguments: ignore them
+            let py = slf.py();
+            let init = &imports(py)?.names.init;
+            let uuid_type = py.get_type::<UUID>();
+            if slf.get_type().getattr(init)?.is(&uuid_type.getattr(init)?) {
+                return Ok(());
+            }
+            let given = uuid_type.call(args, kwargs)?;
+            let given = given.cast::<UUID>()?.get();
+            let this = slf.get();
+            if given.int() != this.int() || given.is_safe != this.is_safe {
+                return Err(PyTypeError::new_err(
+                    "UUID.__init__() cannot change the value: \
+                     a subclass that changes the arguments must override __new__",
+                ));
+            }
+            Ok(())
         }
 
         /// The UUID as a 128-bit integer.
@@ -799,18 +986,20 @@ mod fastuuid {
 
         /// `"urn:uuid:"` and `str(self)`, as uuid.UUID makes it, a subclass's own `__str__` included.
         #[getter]
-        fn urn<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyString>> {
+        fn urn<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
             let py = slf.py();
             if is_subclass_instance(slf) {
-                return Ok(PyString::new(py, &format!("urn:uuid:{}", slf.str()?)));
+                // Joined in Python: Rust's format! replaces lone surrogates and drops errors
+                return PyString::new(py, "urn:uuid:").add(slf.str()?);
             }
             let uuid = slf.get().handle();
-            ascii_object(
+            Ok(ascii_object(
                 py,
                 uuid.urn()
                     .encode_lower(&mut Uuid::encode_buffer())
                     .as_bytes(),
-            )
+            )?
+            .into_any())
         }
 
         /// The version bits, as uuid.UUID reads them: for the RFC 4122/9562 variant only, None for the others.
@@ -931,30 +1120,39 @@ mod fastuuid {
 
         /// The class's name and `repr(str(self))`, as uuid.UUID makes it, a subclass's own name and `__str__`
         /// included.
-        fn __repr__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyString>> {
+        fn __repr__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
             let py = slf.py();
             if is_subclass_instance(slf) {
-                let text = format!("{}({})", slf.get_type().name()?, slf.str()?.repr()?);
-                return Ok(PyString::new(py, &text));
+                // Formatted in Python, as in `urn`
+                return PyString::new(py, "%s(%r)").rem((slf.get_type().name()?, slf.str()?));
             }
             let mut repr = *b"UUID('00000000-0000-0000-0000-000000000000')";
             slf.get()
                 .handle()
                 .hyphenated()
                 .encode_lower(&mut repr[6..42]);
-            ascii_object(py, &repr)
+            Ok(ascii_object(py, &repr)?.into_any())
         }
 
         /// Compares by value with fastuuid's and the standard library's UUIDs alike; anything else is
         /// NotImplemented, so `==` is False and ordering raises TypeError, as for uuid.UUID.
         fn __richcmp__<'py>(
-            &self,
+            slf: &Bound<'py, Self>,
             other: &Bound<'py, PyAny>,
             op: CompareOp,
         ) -> PyResult<Bound<'py, PyAny>> {
             let py = other.py();
+            // As object.__ne__, which uuid.UUID inherits: `!=` inverts __eq__, a subclass's own included
+            if matches!(op, CompareOp::Ne) && is_subclass_instance(slf) {
+                let equal = slf.call_method1(&imports(py)?.names.eq, (other,))?;
+                if equal.is(py.NotImplemented()) {
+                    return Ok(equal);
+                }
+                return Ok(PyBool::new(py, !equal.is_truthy()?).to_owned().into_any());
+            }
+            let this = slf.get();
             Ok(match uuid_value(other)? {
-                Some(other) => PyBool::new(py, op.matches(self.int().cmp(&other)))
+                Some(other) => PyBool::new(py, op.matches(this.int().cmp(&other)))
                     .to_owned()
                     .into_any(),
                 None => py.NotImplemented().into_bound(py),
@@ -963,6 +1161,11 @@ mod fastuuid {
 
         /// `hash(self.int)`, as uuid.UUID hashes, so that equal UUIDs of either kind hash alike.
         fn __hash__(&self) -> isize {
+            // A set or dict relies on the hash, so the value is final from here on, even if `__setstate__` had yet
+            // to give it. Unpickling never hashes between making the object and giving its state.
+            if self.awaiting_state.load(Ordering::Relaxed) {
+                self.awaiting_state.store(false, Ordering::Relaxed);
+            }
             int_hash(self.int())
         }
 
@@ -1000,12 +1203,12 @@ mod fastuuid {
                         .getattr_opt(name)
                         .map(|found| found.is_some())
                 };
-                let getnewargs_ex = intern!(py, "__getnewargs_ex__");
+                let getnewargs_ex = imports.names.getnewargs_ex.bind(py);
                 if defines(getnewargs_ex)? {
                     let (args, kwargs) = slf.call_method0(getnewargs_ex)?.extract()?;
                     return newobj_ex(args, kwargs);
                 }
-                let getnewargs = intern!(py, "__getnewargs__");
+                let getnewargs = imports.names.getnewargs.bind(py);
                 if defines(getnewargs)? {
                     return newobj(slf.call_method0(getnewargs)?.cast_into::<PyTuple>()?);
                 }
@@ -1023,7 +1226,8 @@ mod fastuuid {
         /// Two kinds of state:
         /// - 16 bytes: a pickle made by fastuuid 0.14 or earlier, which made the object with
         ///   `UUID(None, None, None, None, 0, None)` and gives the value here. Accepted once, and only by an object
-        ///   made by that exact call, while the unpickler still has it to itself: no other UUID changes value.
+        ///   made by that exact call and not hashed since, while the unpickler still has it to itself: no other UUID
+        ///   changes value. The value the object has already is accepted, and changes nothing.
         /// - A subclass instance's attributes, in the forms of `object.__getstate__`, set as pickle sets them: the
         ///   `__dict__` part into the instance's `__dict__`, the `__slots__` part through the slots.
         pub fn __setstate__(slf: &Bound<'_, Self>, state: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -1032,7 +1236,9 @@ mod fastuuid {
                 let this = slf.get();
                 let immutable = || PyTypeError::new_err("UUID objects are immutable");
                 if !this.awaiting_state.load(Ordering::Relaxed) {
-                    return Err(immutable());
+                    // Setting the value it has changes nothing
+                    let same = state.as_bytes() == this.handle().as_bytes();
+                    return if same { Ok(()) } else { Err(immutable()) };
                 }
                 let value = Builder::from_slice(state.as_bytes())
                     .map_err(|_| PyValueError::new_err("bytes is not a 16-char string"))?
@@ -1052,21 +1258,28 @@ mod fastuuid {
             if state.is_none() {
                 return Ok(());
             }
+            // An old pickle of a subclass whose __getstate__ left the value out: without this it would load as the nil
+            // UUID. 0.14 could not load it either.
+            if slf.get().awaiting_state.load(Ordering::Relaxed) {
+                return Err(PyTypeError::new_err(
+                    "this pickle from fastuuid 0.14 or earlier does not hold the UUID's value",
+                ));
+            }
             // object.__getstate__ gives the __dict__, or (__dict__ or None, {slot: value})
             let (dict, slots) = match state.cast::<PyTuple>() {
                 Ok(pair) if pair.len() == 2 => (pair.get_item(0)?, pair.get_item(1)?),
                 _ => (state.clone(), py.None().into_bound(py)),
             };
             if !dict.is_none() && dict.len()? > 0 {
-                let instance_dict = slf.getattr(intern!(py, "__dict__"))?;
+                let instance_dict = slf.getattr(&imports(py)?.names.dict)?;
                 instance_dict
                     .cast::<PyDict>()?
                     .update(dict.cast::<PyDict>()?.as_mapping())?;
             }
             if !slots.is_none() {
-                // Past UUID's own __setattr__, which refuses, through the C function: Python 3.11's
-                // object.__setattr__ refuses objects whose type overrides __setattr__ in C.
-                for (name, value) in slots.cast::<PyDict>()?.iter() {
+                // Past UUID's own __setattr__, which refuses, through the C function object.__setattr__ calls.
+                // Over a copy: setting a slot can run Python code, and PyO3 panics if that resizes the dict.
+                for (name, value) in slots.cast::<PyDict>()?.copy()?.iter() {
                     let name = name.cast_into::<PyString>()?;
                     // SAFETY: valid object pointers held for the call; -1 means an exception is set
                     if unsafe {
@@ -1103,7 +1316,8 @@ mod fastuuid {
     /// A copy of a subclass instance, deep if given the memo, made exactly as the `copy` module makes one of an
     /// object without `__copy__`: reduced by a reducer registered with `copyreg.pickle()`, or else by
     /// `__reduce_ex__(4)`, then rebuilt by `copy._reconstruct`. That function is private, but has kept its
-    /// signature from Python 3.11 to 3.15 at least, and the tests would catch a change.
+    /// signature from Python 3.11 to 3.15 at least, and the tests would catch a change. It is looked up here, not
+    /// when fastuuid is imported, so that a rename in a later Python does not break `import fastuuid`.
     fn copy_subclass_instance<'py>(
         slf: &Bound<'py, UUID>,
         memo: Option<&Bound<'py, PyDict>>,
@@ -1112,7 +1326,7 @@ mod fastuuid {
         let imports = imports(py)?;
         let reduced = match imports.dispatch_table.bind(py).get_item(slf.get_type())? {
             Some(reducer) => reducer.call1((slf,))?,
-            None => slf.call_method1(intern!(py, "__reduce_ex__"), (4,))?,
+            None => slf.call_method1(&imports.names.reduce_ex, (4,))?,
         };
         if reduced.is_instance_of::<PyString>() {
             // A global's name: the object itself, as copy treats it
@@ -1123,18 +1337,27 @@ mod fastuuid {
             .into_iter()
             .chain(reduced.cast_into::<PyTuple>()?)
             .collect();
-        imports.reconstruct.bind(py).call1(PyTuple::new(py, args)?)
+        let reconstruct = py.import("copy")?.getattr("_reconstruct")?;
+        reconstruct.call1(PyTuple::new(py, args)?)
     }
 
-    /// The namespace of a name-based UUID: a fastuuid or standard library UUID, or any other object whose `bytes`
-    /// are 16 bytes (the uuid module takes any `bytes`, of any length).
+    /// The namespace of a name-based UUID: the value of a `fastuuid.UUID` or `uuid.UUID`, read directly, or else the
+    /// object's `bytes` attribute, a `bytes` or `bytearray` of 16, subclasses of the two UUIDs included, as the uuid
+    /// module reads `namespace.bytes` (though it takes any length).
     fn namespace(namespace: &Bound<PyAny>) -> PyResult<Uuid> {
-        if let Some(value) = uuid_value(namespace)? {
+        let py = namespace.py();
+        let imports = imports(py)?;
+        let exact = namespace.is_exact_instance_of::<UUID>()
+            || namespace.is_exact_instance(imports.stdlib_uuid.bind(py));
+        if exact && let Some(value) = uuid_value(namespace)? {
             return Ok(Uuid::from_u128(value));
         }
         namespace
-            .getattr_opt(intern!(namespace.py(), "bytes"))?
-            .and_then(|bytes| Uuid::from_slice(bytes.cast::<PyBytes>().ok()?.as_bytes()).ok())
+            .getattr_opt(&imports.names.bytes)?
+            .and_then(|bytes| match bytes.cast::<PyByteArray>() {
+                Ok(bytes) => Uuid::from_slice(&bytes.to_vec()).ok(),
+                Err(_) => Uuid::from_slice(bytes.cast::<PyBytes>().ok()?.as_bytes()).ok(),
+            })
             .ok_or_else(|| PyTypeError::new_err("namespace must be a UUID"))
     }
 
@@ -1154,16 +1377,21 @@ mod fastuuid {
         unsafe {
             let mut view = std::mem::MaybeUninit::<ffi::Py_buffer>::uninit();
             if ffi::PyObject_GetBuffer(name.as_ptr(), view.as_mut_ptr(), ffi::PyBUF_SIMPLE) != 0 {
-                // A TypeError, as from the uuid module, for a buffer that is not contiguous (BufferError) too
+                // A TypeError, as from the uuid module, for a buffer that is not contiguous (BufferError) or a
+                // released memoryview (ValueError) too
                 let err = PyErr::fetch(name.py());
-                return Err(if err.is_instance_of::<PyBufferError>(name.py()) {
-                    let type_error =
-                        PyTypeError::new_err("name must be a str or contiguous bytes-like");
-                    type_error.set_cause(name.py(), Some(err));
-                    type_error
-                } else {
-                    err
-                });
+                return Err(
+                    if err.is_instance_of::<PyBufferError>(name.py())
+                        || err.is_instance_of::<PyValueError>(name.py())
+                    {
+                        let type_error =
+                            PyTypeError::new_err("name must be a str or contiguous bytes-like");
+                        type_error.set_cause(name.py(), Some(err));
+                        type_error
+                    } else {
+                        err
+                    },
+                );
             }
             let mut view = view.assume_init();
             let bytes = match view.len {
@@ -1382,6 +1610,46 @@ mod tests {
         assert_eq!(uuid >> 76 & 0xF, 7);
         assert_eq!(uuid >> 62 & 0b11, 0b10);
         assert_eq!(uuid & ((1 << 58) - 1), (1 << 58) - 1);
+    }
+
+    #[test]
+    fn v7_counter_is_where_rfc_9562_puts_it() {
+        // Seed 0x7FFF, every other random bit zero, in a millisecond later than any other test uses
+        let mut random = [0; 16];
+        (random[0], random[1]) = (0xFF, 0xFF);
+        let millis = (1 << 47) + 1;
+        assert_eq!(
+            new_v7(random, millis).as_u128(),
+            u128::from(millis) << 80 | 7 << 76 | 0x7FF << 64 | 0b10 << 62 | 0xF << 58
+        );
+    }
+
+    #[test]
+    fn v7_bulk_clock_is_read_again_after_enough_calls() {
+        let clock = BulkMillis::default();
+        let first = clock.now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        for _ in 1..V7_BULK_CLOCK_EVERY {
+            assert_eq!(clock.now(), first);
+        }
+        assert!(clock.now() > first);
+    }
+
+    #[test]
+    fn with_version_replaces_the_bits_already_there() {
+        assert_eq!(
+            with_version(u128::MAX, 1).as_u128(),
+            !(0xE << 76 | 0b01 << 62)
+        );
+    }
+
+    #[test]
+    fn random_node_has_the_multicast_bit() {
+        for _ in 0..64 {
+            let (clock_seq, node) = random_clock_seq_and_node().unwrap();
+            assert!(clock_seq <= 0x3FFF);
+            assert_eq!(node[0] & 1, 1);
+        }
     }
 
     #[test]

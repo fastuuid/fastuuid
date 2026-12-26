@@ -2,7 +2,7 @@
 
 import uuid as _uuid
 from collections.abc import Sequence
-from typing import Any, Final, Protocol, Self, SupportsIndex, TypeAlias
+from typing import Any, Final, LiteralString, Protocol, Self, SupportsIndex, TypeAlias
 from uuid import SafeUUID as SafeUUID
 
 from typing_extensions import Buffer
@@ -20,6 +20,7 @@ __all__ = [
     "RFC_4122",
     "SafeUUID",
     "UUID",
+    "__version__",
     "uuid1",
     "uuid3",
     "uuid4",
@@ -42,7 +43,7 @@ _AnyUUID: TypeAlias = UUID | _uuid.UUID
 
 class _HasBytes(Protocol):
     @property
-    def bytes(self) -> _Bytes: ...
+    def bytes(self) -> _Bytes | bytearray: ...
 
 # A namespace for uuid3() and uuid5(): any object whose `bytes` are 16 bytes, such as either UUID
 _Namespace: TypeAlias = UUID | _uuid.UUID | _HasBytes
@@ -56,10 +57,10 @@ NAMESPACE_OID: Final[UUID]
 NAMESPACE_X500: Final[UUID]
 NIL: Final[UUID]
 MAX: Final[UUID]
-RESERVED_NCS: Final[str]
-RFC_4122: Final[str]
-RESERVED_MICROSOFT: Final[str]
-RESERVED_FUTURE: Final[str]
+RESERVED_NCS: Final[LiteralString]
+RFC_4122: Final[LiteralString]
+RESERVED_MICROSOFT: Final[LiteralString]
+RESERVED_FUTURE: Final[LiteralString]
 
 class UUID:
     """A UUID, with the same constructor, properties and comparisons as `uuid.UUID`, though not a subclass of it.
@@ -84,7 +85,8 @@ class UUID:
         `hex` takes the forms `uuid.UUID` takes: 32 hex digits, with or without hyphens, braces or a `urn:uuid:`
         prefix. `fields` is the six fields of `UUID.fields`. `version`, 1 to 8, sets the version and variant bits.
         """
-    # __init__ takes the same arguments and does nothing, so that a subclass's __init__ may call super().__init__()
+    # __init__ takes the same arguments and changes nothing, so that a subclass's __init__ may call super().__init__().
+    # From a subclass's own __init__, arguments that would give another value are a TypeError.
     def __init__(
         self,
         hex: str | None = ...,
@@ -159,7 +161,7 @@ class UUID:
     def __hash__(self) -> _Int: ...
     def __copy__(self) -> Self: ...
     def __deepcopy__(self, memo: dict[_Int, Any], /) -> Self: ...
-    def __reduce__(self) -> tuple[Any, ...]: ...
+    def __reduce__(self) -> str | tuple[Any, ...]: ...
     # Completes a pickle made by fastuuid 0.14 or earlier, or gives a subclass instance its attributes
     def __setstate__(self, state: Any, /) -> None: ...
 
@@ -182,10 +184,10 @@ def uuid3(namespace: _Namespace, name: _Name) -> UUID:
 def uuid4() -> UUID:
     """Make a random version 4 UUID."""
 
-def uuid4_bulk(n: int) -> list[UUID]:
+def uuid4_bulk(n: SupportsIndex) -> list[UUID]:
     """Make a list of `n` random version 4 UUIDs. `MemoryError` if they do not fit in memory."""
 
-def uuid4_as_strings_bulk(n: int) -> list[str]:
+def uuid4_as_strings_bulk(n: SupportsIndex) -> list[str]:
     """Make a list of `n` random version 4 UUIDs as 32 lowercase hex digits without hyphens."""
 
 def uuid5(namespace: _Namespace, name: _Name) -> UUID:
@@ -200,10 +202,10 @@ def uuid6(node: int | None = None, clock_seq: int | None = None) -> UUID:
 def uuid7() -> UUID:
     """Make a time-ordered version 7 UUID. UUIDs from one process increase in creation order, across all threads."""
 
-def uuid7_bulk(n: int) -> list[UUID]:
+def uuid7_bulk(n: SupportsIndex) -> list[UUID]:
     """Make a list of `n` time-ordered version 7 UUIDs. `MemoryError` if they do not fit in memory."""
 
-def uuid7_as_strings_bulk(n: int) -> list[str]:
+def uuid7_as_strings_bulk(n: SupportsIndex) -> list[str]:
     """Make a list of `n` time-ordered version 7 UUIDs as 32 lowercase hex digits without hyphens."""
 
 def uuid8(a: int | None = None, b: int | None = None, c: int | None = None) -> UUID:

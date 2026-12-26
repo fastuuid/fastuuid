@@ -7,52 +7,129 @@ on:
       - '[0-9]+.[0-9]+.[0-9]+'
   pull_request:
     branches: [master]
+  # A run by hand, on any branch, builds the wheels for every Python, as master and release tags do. It never
+  # publishes: `gh workflow run ci-cd.yml --ref <branch>`
+  workflow_dispatch:
 
+# A new push to a pull request cancels the run still going for its previous push. Every other run
+# (master, release tags, by hand) has a group of its own, so it is neither cancelled nor queued: in a shared group
+# GitHub keeps only one run waiting, and cancels it when a newer one comes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# No job writes to the repository, and PyPI has a token of its own
+permissions:
+  contents: read
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # setup-uv publishes no major tags since v8, only immutable releases: pin one and bump it by hand
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        # The Python PyO3 builds against. `cargo test` links the test binary with libpython, which this one ships as a
+        # shared library; the system Python may not.
+        with:
+          python-version: '3.14'
+      - name: Rust format and lints
+        # Warnings fail CI here, rather than `#![deny(warnings)]` in the source, so that a newer compiler or dependency
+        # deprecation does not break users building from the source distribution.
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Rust lints, free-threaded
+        # Parts of the code differ without the GIL (`Py_GIL_DISABLED`), so lint them against a free-threaded Python too.
+        # Clippy does not link the test binary, so uv's Python serves.
+        run: |
+          uv python install 3.14t
+          PYO3_PYTHON="$(uv python find 3.14t)" cargo clippy --locked --all-targets -- -D warnings
+      - name: Rust unit tests
+        # The version 7 and version 1 sequences driven with chosen clocks: counter overflow, clocks going back, limits
+        run: cargo test --locked
+      - name: Python format, lints and types
+        # The `lint` session in noxfile.py, which runs the same checks locally
+        run: uv run --locked --only-group nox nox -s lint
+
   test:
     runs-on: ${{ matrix.os }}
+    # A test that hangs fails its job after this, instead of holding a runner for GitHub's six hours
+    timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v4
+        os: [ubuntu-latest, windows-latest, windows-11-arm]
+        python-version: ['3.11', '3.12', '3.13', '3.14', '3.14t', '3.15', '3.15t']
+    steps: &test-steps
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: Swatinem/rust-cache@v2
+        # The compiled dependencies, PyO3 among them, which is built for one Python: a cache per system and Python
         with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install tox==3.28.0 tox-gh-actions==2.12.0 tox-pyo3 maturin
+          key: ${{ matrix.python-version }}
+      - name: Install Python
+        # A plain '3.14' installs the standard (GIL) build; '3.14t' the free-threaded one
+        run: uv python install ${{ matrix.python-version }}
       - name: Run tests
-        run: tox
+        # The `tests` session in noxfile.py for this Python, which runs the same tests locally: it builds the
+        # extension with maturin (the build backend) and installs it with the dev dependency group. The session runs
+        # the benchmarks once each, as plain tests: timings on shared runners would mean nothing anyway.
+        run: uv run --locked --only-group nox nox -s tests-${{ matrix.python-version }} -- -vv
+
+  test-macos:
+    # The same tests on macOS, as a job of their own that the wheel builds do not wait for: GitHub is short of
+    # macOS arm64 runners, and a job left waiting for one is cancelled after about 15 minutes. Only the PyPI publish
+    # waits for it, so a release is still tested on macOS, and a cancelled job can be rerun on its own.
+    # macos-15, not macos-latest, whose macOS 26 runners were shorter still. The oldest Python and the newest
+    # free-threaded build only: the versions between run on the other systems.
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.15t']
+    steps: *test-steps
+
   build:
-    needs: test
+    needs: [lint, test]
     runs-on: ${{ matrix.conf.os }}
     name: ${{ matrix.conf.os }}-${{ matrix.python-version }}-${{ matrix.conf.target-triple }}-${{ matrix.conf.target }}
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
+        # Pull requests build the oldest and newest Pythons and the newest free-threaded one, where builds usually
+        # break, for quicker runs: GitHub runs 20 jobs at a time, and every Python is 12 jobs. Master, release tags
+        # and runs by hand build every Python.
+        python-version: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '["3.11", "3.15", "3.15t"]'
+          || '["3.11", "3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]') }}
         conf:
           - { os: ubuntu-latest, target: x86_64,  target-triple: x86_64-unknown-linux-gnu,             manylinux: auto, auditwheel: check }
-          - { os: ubuntu-latest, target: x86_64,  target-triple: x86_64-unknown-linux-musl,            manylinux: musllinux_1_1, auditwheel: repair }
-          - { os: ubuntu-latest, target: i686,    target-triple: i686-unknown-linux-gnu,               manylinux: auto, auditwheel: check }
-          - { os: ubuntu-latest, target: i686,    target-triple: i686-unknown-linux-musl,              manylinux: musllinux_1_1, auditwheel: repair }
+          - { os: ubuntu-latest, target: x86_64,  target-triple: x86_64-unknown-linux-musl,            manylinux: musllinux_1_2, auditwheel: repair }
+          # No 32-bit x86 glibc wheels: building them in the manylinux2014 image (CentOS 7, past end of life) stopped
+          # working in CI, and most major distributions no longer release for 32-bit x86.
+          # 32-bit x86 musl (Alpine) still has wheels.
+          - { os: ubuntu-latest, target: i686,    target-triple: i686-unknown-linux-musl,              manylinux: musllinux_1_2, auditwheel: repair }
           - { os: ubuntu-latest, target: aarch64, target-triple: aarch64-unknown-linux-gnu,            manylinux: auto, auditwheel: check }
-          - { os: ubuntu-latest, target: aarch64, target-triple: aarch64-unknown-linux-musl,           manylinux: musllinux_1_1, auditwheel: repair }
+          - { os: ubuntu-latest, target: aarch64, target-triple: aarch64-unknown-linux-musl,           manylinux: musllinux_1_2, auditwheel: repair }
+          - { os: ubuntu-latest, target: armv7,   target-triple: armv7-unknown-linux-gnueabihf,        manylinux: auto, auditwheel: check }
+          - { os: ubuntu-latest, target: armv7,   target-triple: armv7-unknown-linux-musleabihf,       manylinux: musllinux_1_2, auditwheel: repair }
 
-          - { os: macos-13, target: x86_64,     target-triple: x86_64-apple-darwin, auditwheel: check }
-          - { os: macos-13, target: aarch64,    target-triple: aarch64-apple-darwin, auditwheel: check }
-          - { os: macos-13, target: universal2, target-triple: x86_64-apple-darwin, auditwheel: check }
+          - { os: macos-15-intel, target: x86_64,     target-triple: x86_64-apple-darwin, auditwheel: check }
+          - { os: macos-15-intel, target: aarch64,    target-triple: aarch64-apple-darwin, auditwheel: check }
+          # No universal2 wheel: pip installs the x86_64 or arm64 wheel on any Mac, universal2 Pythons included, so
+          # it would only take a third of the macOS build jobs, on the scarcest runners.
 
-          - { os: windows-latest, target: x86_64, target-triple: x86_64-pc-windows-msvc, python-architecture: x64, auditwheel: check }
-          - { os: windows-latest, target: i686,   target-triple: i686-pc-windows-msvc,   python-architecture: x86, auditwheel: check }
+          - { os: windows-latest, target: x86_64,  target-triple: x86_64-pc-windows-msvc,  python-architecture: x64,   auditwheel: check }
+          - { os: windows-latest, target: i686,    target-triple: i686-pc-windows-msvc,    python-architecture: x86,   auditwheel: check }
+          - { os: windows-11-arm, target: aarch64, target-triple: aarch64-pc-windows-msvc, python-architecture: arm64, auditwheel: check }
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           architecture: ${{ matrix.conf.python-architecture }}
@@ -63,58 +140,165 @@ jobs:
           target: ${{ matrix.conf.target }}
           manylinux: ${{ matrix.conf.manylinux }}
           # Auto-repair is only required for musl builds, otherwise it's check
-          args: -i ${{ matrix.python-version }} --release --auditwheel ${{ matrix.conf.auditwheel }}
+          args: -i ${{ matrix.python-version }} --release --locked --auditwheel ${{ matrix.conf.auditwheel }}
       - name: Display structure of built files
         run: ls -R target/wheels
       # Could use 'distro: alpine_latest' in 'run-on-arch-action' but seems difficult to install a specific version of python
-      # so we'll just use existing python alpine images to test import and cli use w/o testing archs other than x86_64
+      # so we'll just use existing python alpine images to test import and cli use w/o testing archs other than x86_64.
+      # There are no free-threaded python alpine images.
       - name: Install built wheel and Test (musllinux)
-        if: startsWith(matrix.conf.manylinux, 'musl') && matrix.conf.target == 'x86_64'
+        if: startsWith(matrix.conf.manylinux, 'musl') && matrix.conf.target == 'x86_64' && !endsWith(matrix.python-version, 't')
         run: |
           docker run \
             -v $(pwd)/target/wheels:/wheels \
+            -v $(pwd)/scripts:/scripts \
             --rm python:${{ matrix.python-version }}-alpine sh \
-              -c "pip install fastuuid --no-index --find-links /wheels && python -c 'import fastuuid'"
+              -c "pip install fastuuid --no-index --find-links /wheels && python /scripts/wheel_check.py"
       - name: Install built wheel and Test (Native)
         if: |
-          !startsWith(matrix.conf.manylinux, 'musl') && 
-          !( matrix.python-version == 'pypy3.10' && runner.os == 'Windows' ) &&
-          ( matrix.conf.target == 'x86_64' || matrix.conf.target == 'universal2' )
+          !startsWith(matrix.conf.manylinux, 'musl') &&
+          ( matrix.conf.target == 'x86_64' ||
+            ( matrix.conf.target == 'aarch64' && runner.os == 'Windows' ) ||
+            ( matrix.conf.target == 'i686' && runner.os == 'Windows' ) )
+        # Includes 32-bit Windows, the one place the test jobs do not reach, where Python hashes ints modulo 2**31 - 1
+        # rather than 2**61 - 1: the wheel's own check that it hashes as uuid.UUID does
         run: |
-          # Second install guarantees it's going to install from local dir w/ --no-index
-          # use first to get in dev dependencies
-          python -m pip install fastuuid --find-links target/wheels --force-reinstall
-          python -c "import fastuuid; print('Package imported successfully')"
-      - name: Publish to PyPI
-        if: github.event_name == 'push' && contains(github.ref, '.')
-        env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          python -m pip install --upgrade pip
-          pip install twine
-          twine upload target/wheels/*
+          python -m pip install fastuuid --no-index --find-links target/wheels --force-reinstall
+          python scripts/wheel_check.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.conf.os }}-${{ matrix.conf.target-triple }}-${{ matrix.conf.target }}-${{ matrix.python-version }}
+          path: target/wheels/*.whl
+          if-no-files-found: error
+
   build-sdist:
-    needs: test
+    needs: [lint, test]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: 3.9
+          python-version: '3.14'
       - name: Build sdist
+        # The sdist carries Cargo.lock, so source builds use the dependency versions CI tested
         uses: PyO3/maturin-action@v1
         with:
-          command: ''
-          args: sdist
-      - name: Display structure of built files
-        run: ls -R target/wheels
-      - name: Publish to PyPI
-        if: github.event_name == 'push' && contains(github.ref, '.')
-        env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+          command: sdist
+      - name: Install the sdist and test
+        # Builds the extension from the sdist alone, as pip does where there is no wheel
         run: |
-          python -m pip install --upgrade pip
-          pip install twine
-          twine upload target/wheels/*
+          ls -R target/wheels
+          python -m pip install target/wheels/*.tar.gz
+          python scripts/wheel_check.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: target/wheels/*.tar.gz
+          if-no-files-found: error
+
+  smoke-arm64:
+    # The Linux arm64 wheels, which `build` cross-builds and so cannot import, on an arm64 machine
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    env:
+      # Never a Python that happens to be on the runner
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: 'wheel-ubuntu-latest-aarch64-*'
+          path: dist
+          merge-multiple: true
+      - name: Check every wheel
+        # Each on the Python its ABI tag names: cp311 is 3.11, cp315t is 3.15t. The musl wheels run in Alpine.
+        run: |
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [ ${#wheels[@]} -eq 0 ]; then
+            echo "::error::No wheels were downloaded"
+            exit 1
+          fi
+          for wheel in "${wheels[@]}"; do
+            abi=$(basename "$wheel" | cut -d- -f4)
+            python=3.${abi#cp3}
+            echo "Checking $wheel on Python $python"
+            check=(uv run --no-project --isolated --python "$python" --no-index --with "$wheel"
+              python scripts/wheel_check.py)
+            case $wheel in
+              *musllinux*)
+                docker run --rm -e UV_PYTHON_PREFERENCE -v "$PWD:/w:ro" -w /w \
+                  ghcr.io/astral-sh/uv:alpine "${check[@]}" ;;
+              *) "${check[@]}" ;;
+            esac
+          done
+
+  smoke-macos-arm64:
+    # The macOS arm64 wheels, cross-built on Intel, in the same way
+    needs: build
+    runs-on: macos-15
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: 'wheel-macos-15-intel-aarch64-*'
+          path: dist
+          merge-multiple: true
+      - name: Check every wheel
+        run: |
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [ ${#wheels[@]} -eq 0 ]; then
+            echo "::error::No wheels were downloaded"
+            exit 1
+          fi
+          for wheel in "${wheels[@]}"; do
+            abi=$(basename "$wheel" | cut -d- -f4)
+            python=3.${abi#cp3}
+            echo "Checking $wheel on Python $python"
+            uv run --no-project --isolated --python "$python" --no-index --with "$wheel" python scripts/wheel_check.py
+          done
+
+  publish:
+    # One upload after every build has passed, so a failed build cannot leave a release half on PyPI, and after the
+    # macOS tests and the arm64 checks, which the builds do not wait for
+    needs: [build, build-sdist, test-macos, smoke-arm64, smoke-macos-arm64]
+    if: github.event_name == 'push' && contains(github.ref, '.')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check the files to publish
+        # The files take their version from Cargo.toml, not from the tag. Publishing the wrong version cannot be undone:
+        # PyPI never lets a file name be used again.
+        run: |
+          ls -l dist
+          shopt -s dotglob nullglob
+          sdists=0 wheels=0 others=()
+          for file in dist/*; do
+            if [[ -f $file && $file == "dist/fastuuid-$GITHUB_REF_NAME.tar.gz" ]]; then
+              sdists=1
+            elif [[ -f $file && $file == "dist/fastuuid-$GITHUB_REF_NAME"-*.whl ]]; then
+              wheels=$((wheels + 1))
+            else
+              others+=("$file")
+            fi
+          done
+          if [[ $sdists -eq 0 || $wheels -eq 0 || ${#others[@]} -gt 0 ]]; then
+            echo "::error::Not publishing: tag $GITHUB_REF_NAME has $sdists sdist and $wheels wheels of its version," \
+              "and these other files: ${others[*]:-none}"
+            exit 1
+          fi
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Publish to PyPI
+        # --check-url skips files PyPI already has, so "Re-run failed jobs" finishes a release after a partial upload.
+        # Never "Re-run all jobs" then: rebuilt wheels have other hashes, and uv stops at the first mismatch.
+        env:
+          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        run: uv publish --check-url https://pypi.org/simple/ dist/*

@@ -129,7 +129,8 @@ u = fastuuid.UUID("5" * 32)
 first_use = {
     "equals-stdlib": p(operator.eq, u, uuid.UUID(int=5)),
     "int": p(getattr, u, "int"),
-    "type-error": p(fastuuid.UUID, 5),
+    # An error CPython raises, not PyO3: PyO3 would release the GIL to make its own, before the lookup that matters
+    "argument-error": p(fastuuid.uuid4_bulk, -1),
     "copy-subclass": Sub("5" * 32).__copy__,
     "uuid3-bytes": p(fastuuid.uuid3, HasBytes(), "name"),
 }[case]
@@ -141,8 +142,8 @@ first_use = {
 def work():
     try:
         list(map(operator.call, chain))
-    except TypeError:
-        if case != "type-error":
+    except OverflowError:
+        if case != "argument-error":
             raise
 
 
@@ -158,8 +159,8 @@ if pid == 0:
     try:
         first_use()
         code = 0
-    except TypeError:
-        code = 0 if case == "type-error" else 1
+    except OverflowError:
+        code = 0 if case == "argument-error" else 1
     finally:
         os._exit(code)
 thread.join()
@@ -178,7 +179,7 @@ sys.exit("the forked child failed" if done[1] else 0)
     bool(sysconfig.get_config_var("Py_GIL_DISABLED")),
     reason="the fork is timed by handing over the GIL, so without one it would prove nothing",
 )
-@pytest.mark.parametrize("case", ["equals-stdlib", "int", "type-error", "copy-subclass", "uuid3-bytes"])
+@pytest.mark.parametrize("case", ["equals-stdlib", "int", "argument-error", "copy-subclass", "uuid3-bytes"])
 def test_fork_during_the_first_use(case):
     # A fork while another thread was looking something up for the first time (an interned name, say) left the child
     # waiting for that lookup for ever

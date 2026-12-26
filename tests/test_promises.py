@@ -580,7 +580,8 @@ needs_setitimer = pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="n
 def test_signals_interrupt_a_bulk_call_part_way(name):
     # As Ctrl-C does: the handler's exception ends the call
     def interrupt(made):
-        raise KeyboardInterrupt
+        if made[-1] is None:  # not when it runs only after the call, which _call_with_a_handler_part_way then fails
+            raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
         _call_with_a_handler_part_way(getattr(fastuuid, name), interrupt)

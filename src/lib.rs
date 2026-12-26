@@ -224,7 +224,7 @@ fn new_v4(random: [u8; 16]) -> Uuid {
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Random bytes from the operating system (getrandom). Not from a user-space generator such as rand's ThreadRng (the
-/// uuid crate's `fast-rng` feature): from rand 0.9 that is not reseeded after fork(), so a forked child
+/// uuid crate's `rng-rand` feature): from rand 0.9 that is not reseeded after fork(), so a forked child
 /// (multiprocessing, gunicorn, celery) would repeat its parent's values. Called directly rather than through the uuid
 /// crate's `rng` feature, so that the bulk functions can fetch many UUIDs' bytes in one call, and a failure is an
 /// `OSError`, not a panic, which Python would see as a `BaseException`.

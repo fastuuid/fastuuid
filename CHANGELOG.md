@@ -123,7 +123,7 @@ Notable changes in each release, newest first. The entries from 0.8.0 to 0.14.0 
   for a thousand UUIDs and about the same for 100,000 or more.
 - `uuid1()` without a node reads `uuid.getnode()` once per process instead of on every call, about 4 times faster.
   Patching `uuid.getnode` after the first call no longer affects it.
-- Built with PyO3 0.30 and uuid 1.29. The source distribution still includes `Cargo.lock`, so building it uses the
+- Built with PyO3 0.30 and uuid 1.30. The source distribution still includes `Cargo.lock`, so building it uses the
   dependency versions that were tested.
 
 ## 0.14.0 (2025-10-19)

@@ -85,7 +85,7 @@ jobs:
     # waits for it, so a release is still tested on macOS, and a cancelled job can be rerun on its own.
     # macos-15, not macos-latest, whose macOS 26 runners were shorter still. The oldest Python and the newest
     # free-threaded build only: the versions between run on the other systems.
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 30
     strategy:
       fail-fast: false

@@ -11,11 +11,16 @@ on:
   # publishes: `gh workflow run ci-cd.yml --ref <branch>`
   workflow_dispatch:
 
-# A new push to a pull request cancels the run still going for its previous push. Pushes to master and release tags
-# are never cancelled, but queue behind each other.
+# A new push to a pull request cancels the run still going for its previous push. Every other run
+# (master, release tags, by hand) has a group of its own, so it is neither cancelled nor queued: in a shared group
+# GitHub keeps only one run waiting, and cancels it when a newer one comes.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# No job writes to the repository, and PyPI has a token of its own
+permissions:
+  contents: read
 
 jobs:
   lint:
@@ -102,7 +107,7 @@ jobs:
         conf:
           - { os: ubuntu-latest, target: x86_64,  target-triple: x86_64-unknown-linux-gnu,             manylinux: auto, auditwheel: check }
           - { os: ubuntu-latest, target: x86_64,  target-triple: x86_64-unknown-linux-musl,            manylinux: musllinux_1_2, auditwheel: repair }
-          # No 32-bit x86 glibc wheels: the only manylinux image for them, manylinux2014 (CentOS 7), can no longer
+          # No 32-bit x86 glibc wheels: the image they were built in, manylinux2014 (CentOS 7), can no longer
           # install packages, as CentOS 7's mirror is gone, and the major distributions no longer release 32-bit x86.
           # 32-bit x86 musl (Alpine) still has wheels.
           - { os: ubuntu-latest, target: i686,    target-triple: i686-unknown-linux-musl,              manylinux: musllinux_1_2, auditwheel: repair }
@@ -176,18 +181,89 @@ jobs:
         uses: PyO3/maturin-action@v1
         with:
           command: sdist
-      - name: Display structure of built files
-        run: ls -R target/wheels
+      - name: Install the sdist and test
+        # Builds the extension from the sdist alone, as pip does where there is no wheel
+        run: |
+          ls -R target/wheels
+          python -m pip install target/wheels/*.tar.gz
+          python scripts/wheel_check.py
       - uses: actions/upload-artifact@v7
         with:
           name: sdist
           path: target/wheels/*.tar.gz
           if-no-files-found: error
 
+  smoke-arm64:
+    # The Linux arm64 wheels, which `build` cross-builds and so cannot import, on an arm64 machine
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    env:
+      # Never a Python that happens to be on the runner
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: 'wheel-ubuntu-latest-aarch64-*'
+          path: dist
+          merge-multiple: true
+      - name: Check every wheel
+        # Each on the Python its ABI tag names: cp311 is 3.11, cp315t is 3.15t. The musl wheels run in Alpine.
+        run: |
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [ ${#wheels[@]} -eq 0 ]; then
+            echo "::error::No wheels were downloaded"
+            exit 1
+          fi
+          for wheel in "${wheels[@]}"; do
+            abi=$(basename "$wheel" | cut -d- -f4)
+            python=3.${abi#cp3}
+            echo "Checking $wheel on Python $python"
+            check=(uv run --no-project --isolated --python "$python" --no-index --with "$wheel"
+              python scripts/wheel_check.py)
+            case $wheel in
+              *musllinux*)
+                docker run --rm -e UV_PYTHON_PREFERENCE -v "$PWD:/w:ro" -w /w \
+                  ghcr.io/astral-sh/uv:alpine "${check[@]}" ;;
+              *) "${check[@]}" ;;
+            esac
+          done
+
+  smoke-macos-arm64:
+    # The macOS arm64 wheels, cross-built on Intel, in the same way
+    needs: build
+    runs-on: macos-15
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: 'wheel-macos-15-intel-aarch64-*'
+          path: dist
+          merge-multiple: true
+      - name: Check every wheel
+        run: |
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [ ${#wheels[@]} -eq 0 ]; then
+            echo "::error::No wheels were downloaded"
+            exit 1
+          fi
+          for wheel in "${wheels[@]}"; do
+            abi=$(basename "$wheel" | cut -d- -f4)
+            python=3.${abi#cp3}
+            echo "Checking $wheel on Python $python"
+            uv run --no-project --isolated --python "$python" --no-index --with "$wheel" python scripts/wheel_check.py
+          done
+
   publish:
     # One upload after every build has passed, so a failed build cannot leave a release half on PyPI, and after the
-    # macOS tests, which the builds do not wait for
-    needs: [build, build-sdist, test-macos]
+    # macOS tests and the arm64 checks, which the builds do not wait for
+    needs: [build, build-sdist, test-macos, smoke-arm64, smoke-macos-arm64]
     if: github.event_name == 'push' && contains(github.ref, '.')
     runs-on: ubuntu-latest
     steps:
@@ -195,11 +271,31 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Display files to publish
-        run: ls -R dist
+      - name: Check the files to publish
+        # The files take their version from Cargo.toml, not from the tag. Publishing the wrong version cannot be undone:
+        # PyPI never lets a file name be used again.
+        run: |
+          ls -l dist
+          shopt -s dotglob nullglob
+          sdists=0 wheels=0 others=()
+          for file in dist/*; do
+            if [[ -f $file && $file == "dist/fastuuid-$GITHUB_REF_NAME.tar.gz" ]]; then
+              sdists=1
+            elif [[ -f $file && $file == "dist/fastuuid-$GITHUB_REF_NAME"-*.whl ]]; then
+              wheels=$((wheels + 1))
+            else
+              others+=("$file")
+            fi
+          done
+          if [[ $sdists -eq 0 || $wheels -eq 0 || ${#others[@]} -gt 0 ]]; then
+            echo "::error::Not publishing: tag $GITHUB_REF_NAME has $sdists sdist and $wheels wheels of its version," \
+              "and these other files: ${others[*]:-none}"
+            exit 1
+          fi
       - uses: astral-sh/setup-uv@v10.4.2
       - name: Publish to PyPI
-        # --check-url skips files PyPI already has, so rerunning this job after a partial upload finishes the release
+        # --check-url skips files PyPI already has, so "Re-run failed jobs" finishes a release after a partial upload.
+        # Never "Re-run all jobs" then: rebuilt wheels have other hashes, and uv stops at the first mismatch.
         env:
           UV_PUBLISH_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
         run: uv publish --check-url https://pypi.org/simple/ dist/*

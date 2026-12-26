@@ -219,12 +219,18 @@ fn new_v4(random: [u8; 16]) -> Uuid {
     Builder::from_random_bytes(random).into_uuid()
 }
 
+/// Make a version 8 UUID from `int`: the uuid crate sets the version to 8 and the variant to RFC 9562's. Not the
+/// crate's `Uuid::new_v8`, which does the same but needs its `v8` feature enabled in Cargo.toml.
+fn new_v8(int: u128) -> Uuid {
+    Builder::from_custom_bytes(int.to_be_bytes()).into_uuid()
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Randomness, arguments, bulk
 // ---------------------------------------------------------------------------------------------------------------
 
 /// Random bytes from the operating system (getrandom). Not from a user-space generator such as rand's ThreadRng (the
-/// uuid crate's `fast-rng` feature): from rand 0.9 that is not reseeded after fork(), so a forked child
+/// uuid crate's `rng-rand` feature): from rand 0.9 that is not reseeded after fork(), so a forked child
 /// (multiprocessing, gunicorn, celery) would repeat its parent's values. Called directly rather than through the uuid
 /// crate's `rng` feature, so that the bulk functions can fetch many UUIDs' bytes in one call, and a failure is an
 /// `OSError`, not a panic, which Python would see as a `BaseException`.
@@ -1543,7 +1549,7 @@ mod fastuuid {
         let int = block(a, 0xFFFF_FFFF_FFFF, 80)?
             | block(b, 0xFFF, 64)?
             | block(c, 0x3FFF_FFFF_FFFF_FFFF, 0)?;
-        Ok(with_version(int, 8).into())
+        Ok(new_v8(int).into())
     }
 }
 
@@ -1641,6 +1647,38 @@ mod tests {
             with_version(u128::MAX, 1).as_u128(),
             !(0xE << 76 | 0b01 << 62)
         );
+    }
+
+    #[test]
+    fn v8_matches_with_version_and_the_rfc_9562_layout() {
+        let check = |int: u128| {
+            let uuid = new_v8(int).as_u128();
+            assert_eq!(uuid, with_version(int, 8).as_u128(), "{int:#034x}");
+            // RFC 9562 section 5.8: the version nibble is 8, the variant bits are 10, the rest as given
+            assert_eq!(uuid >> 76 & 0xF, 8, "{int:#034x}");
+            assert_eq!(uuid >> 62 & 0b11, 0b10, "{int:#034x}");
+            let mask = 0xF << 76 | 0b11 << 62;
+            assert_eq!(uuid & !mask, int & !mask, "{int:#034x}");
+        };
+        // Edge values: none, all, the two alternating patterns and each single bit
+        let alternating = [
+            0xAAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA,
+            0x5555_5555_5555_5555_5555_5555_5555_5555,
+        ];
+        for int in [0, u128::MAX].into_iter().chain(alternating) {
+            check(int);
+        }
+        for bit in 0..128 {
+            check(1 << bit);
+        }
+        // 200,000 values from a xorshift generator, from a fixed seed (u128 keeps its state non-zero)
+        let mut state = 0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210u128;
+        for _ in 0..200_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            check(state);
+        }
     }
 
     #[test]

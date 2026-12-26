@@ -5,7 +5,7 @@ authors = ["Omer Katz <omer.drow@gmail.com>"]
 license = "BSD-3-Clause"
 description = "A fast drop-in alternative to Python's uuid module, written in Rust."
 edition = "2024"
-# uuid 1.29 needs 1.89; stated so a source build with an older Rust fails with a clear message
+# uuid 1.30 needs 1.89; stated so a source build with an older Rust fails with a clear message
 rust-version = "1.89"
 repository = "https://github.com/fastuuid/fastuuid"
 # Published to PyPI by maturin, never to crates.io
@@ -28,7 +28,7 @@ version = "0.30"
 pyo3-build-config = "0.30"
 
 [dependencies.uuid]
-version = "1.29"
+version = "1.30"
 features = ["v1", "v3", "v5", "v6"]
 
 [profile.release]

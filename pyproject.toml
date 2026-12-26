@@ -52,8 +52,16 @@ dev = [
 nox = ["nox>=2026.10"]
 
 [tool.uv]
-# fastuuid is a Rust extension: rebuild it when the Rust sources change, not only when pyproject.toml does.
-cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "Cargo.lock" }, { file = "src/**/*.rs" }]
+# fastuuid is a Rust extension: rebuild it when the Rust sources, the build script or the type stub change, not only
+# when pyproject.toml does.
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "Cargo.toml" },
+  { file = "Cargo.lock" },
+  { file = "build.rs" },
+  { file = "src/**/*.rs" },
+  { file = "fastuuid.pyi" },
+]
 
 [tool.ruff]
 line-length = 120

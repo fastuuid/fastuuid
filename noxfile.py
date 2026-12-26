@@ -72,8 +72,11 @@ def lint(session: nox.Session) -> None:
 @nox.session(venv_backend="none")
 @nox.parametrize("version", [nox.param(LINT_PYTHON, id="gil"), nox.param(f"{LINT_PYTHON}t", id="free-threaded")])
 def rust(session: nox.Session, version: str) -> None:
-    # PyO3 builds against the Python that PYO3_PYTHON names
-    python = session.run("uv", "python", "find", _uv_python(session, version), silent=True, external=True)
+    # PyO3 builds against the Python that PYO3_PYTHON names. One of uv's own, whose libpython the test binary links
+    # with: uv would otherwise find the Python of `.venv`, and a system Python may come without that library.
+    python = session.run(
+        "uv", "python", "find", "--managed-python", _uv_python(session, version), silent=True, external=True
+    )
     session.env.update({"PYO3_PYTHON": str(python).strip(), **_cargo_target(version)})
     session.run("cargo", "fmt", "--check", external=True)
     session.run("cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings", external=True)

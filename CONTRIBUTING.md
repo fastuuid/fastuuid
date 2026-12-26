@@ -21,17 +21,20 @@ uv run pytest --benchmark-disable -k pickle  # any pytest arguments            (
 uv run ruff format . && uv run ruff check .  # (just format writes the fixes)
 uv run ty check                              # type-checks the tests against fastuuid.pyi
 cargo fmt && cargo clippy --all-targets -- -D warnings
-cargo test                                   # Rust unit tests; PYO3_PYTHON=path/to/python picks the Python
+uv run --managed-python cargo test           # Rust unit tests; PYO3_PYTHON=path/to/python picks the Python
 ```
+
+The Rust unit tests link with libpython, which uv's own Pythons ship and a system Python may not: hence
+`--managed-python`, which replaces a `.venv` made from a system Python.
 
 ### Every Python, as CI does
 
-[nox](https://nox.thea.codes/) runs the sessions in `noxfile.py`, the same ones CI runs: the tests on each supported
-Python (3.11 to 3.15, and 3.14t and 3.15t without the GIL), ruff, ty for each Python version, and the Rust checks
-built with and without the GIL. The benchmarks run there once each as plain tests, without timing them: pass
-`-- --benchmark-enable` to measure. Each Python gets its own environment under `.nox/`, so switching between them
-rebuilds nothing; uv installs any Python that is missing. nox comes from its own dependency group, so running it does
-not build fastuuid into `.venv`:
+[nox](https://nox.thea.codes/) runs the sessions in `noxfile.py`, which cover what CI checks: the tests on each
+supported Python (3.11 to 3.15, and 3.14t and 3.15t without the GIL), ruff, ty for each Python version, and the Rust
+checks built with and without the GIL (CI runs these without nox, and the Rust unit tests with the GIL only). The
+benchmarks run there once each as plain tests, without timing them: pass `-- --benchmark-enable` to measure. Each Python
+gets its own environment under `.nox/`, so switching between them rebuilds nothing; uv installs any Python that is
+missing. nox comes from its own dependency group, so running it does not build fastuuid into `.venv`:
 
 ```bash
 uv run --only-group nox nox -r                          # everything                      (just qa)
@@ -54,9 +57,12 @@ exposes PyO3's `Py_GIL_DISABLED` setting to the code, for the parts that differ 
 ## Releasing
 
 1. Update dependencies if due: `cargo update` and `uv lock --upgrade`, then run every check (`just qa`).
-2. Set the new version in `Cargo.toml` (the package takes its version from there), give its `CHANGELOG.md` section
-   the release date, and merge to `master`. Note changes in `CHANGELOG.md` as they are merged, under the next
-   version.
+2. Set the new version in `Cargo.toml` (the package takes its version from there), run `cargo update -p fastuuid` and
+   commit `Cargo.lock` with it (it records the version too, and CI builds with `--locked`), give the version's
+   `CHANGELOG.md` section the release date, and merge to `master`. Note changes in `CHANGELOG.md` as they are merged,
+   under the next version.
 3. Tag the merge commit with the bare version number, for example `0.15.0`, and push the tag. CI builds every wheel
-   and the sdist, and publishes them to PyPI once all of them have built.
+   and the sdist, and publishes them to PyPI once all of them have built; it refuses to if the tag differs from the
+   version in `Cargo.toml`. If the upload stops partway, use "Re-run failed jobs", never "Re-run all jobs": rebuilt
+   wheels have other hashes, and uv stops at the first one that differs from the file on PyPI.
 4. Create the GitHub release for the tag, with that version's `CHANGELOG.md` section as its notes.

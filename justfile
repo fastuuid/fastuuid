@@ -9,15 +9,13 @@
 # follows it.
 
 # cmd.exe starts quickly on Windows; recipe lines therefore stay single commands, without globs.
-[windows]
-set shell := ["cmd.exe", "/c"]
-[unix]
+set windows-shell := ["cmd.exe", "/c"]
 set shell := ["bash", "-c"]
 
-set minimum-version := "1.27.0"  # [group]
+# Needs just 1.27.0 or later, for [group]. Not `set minimum-version`: versions before 1.54.0 reject that setting.
 
-# Keep the nox environments between runs (-r); `just reuse="" qa` rebuilds them, `just reuse="-R" test` also skips
-# reinstalling into them.
+# Keep the nox environments between runs (-r); `just reuse="" qa` rebuilds them, `just reuse="-R" test-on 3.11` also
+# skips reinstalling into them.
 reuse := "-r"
 nox := "uv run --only-group nox nox " + reuse
 
@@ -25,6 +23,8 @@ nox := "uv run --only-group nox nox " + reuse
 default:
     @just --list
 
+# Quote an argument with spaces twice, as the shell that runs the recipe splits it again:
+# `just test -k "\"pickle or hash\""`
 # pytest in the project's .venv (one Python), with any pytest arguments: `just test -k pickle`
 [group('test')]
 test *args:

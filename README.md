@@ -77,28 +77,50 @@ fastuuid adds:
 
 UUIDs from `uuid7()` and `uuid7_bulk()` increase in the order they are made, across all the threads of a process.
 
-UUIDs from `uuid1()` and `uuid6()` never repeat within one process. Two processes on one machine can, rarely, make
-the same one: `uuid.uuid1()` can prevent that through the system's libuuid, which fastuuid does not use. Where
-several processes make UUIDs, use `uuid4()`, `uuid7()` or `uuid_v1mc()`.
+UUIDs from `uuid1()` and `uuid6()` never repeat within one process. Two processes with the same node, which
+`uuid.getnode()` gives them when it finds the machine's MAC address, can make the same UUID: only a random 14-bit
+number tells apart two made in the same 100 nanoseconds. That is rare for an occasional UUID, but two such processes
+that each make a million at the same moment share some. `uuid.uuid1()` can prevent that through the system's libuuid,
+which fastuuid does not use. Where several processes make UUIDs, use `uuid4()`, `uuid7()` or `uuid_v1mc()`.
 
 ### Subclasses and pickles
 
-`UUID` can be subclassed as `uuid.UUID` can, and copies and pickles of a subclass instance keep its class and
-attributes. On Python 3.11 only, a subclass's `__init__` cannot set attributes with `object.__setattr__(self,
-name, value)`; use `self.__dict__[name] = value` instead.
+`UUID` can be subclassed, and copies and pickles of a subclass instance keep its class and attributes. The value is
+set by `__new__`, not by `__init__` as in `uuid.UUID`, so a subclass that takes other arguments, or changes them,
+must override `__new__`:
 
-Pickles made by fastuuid 0.14 load in 0.15. Pickles made by 0.15 load in 0.14, except those of a UUID with a known
-`is_safe` and those of a subclass instance with attributes.
+```python
+import fastuuid
+
+
+class Tagged(fastuuid.UUID):
+    def __new__(cls, value, tag):
+        return super().__new__(cls, hex=value)
+
+    def __init__(self, value, tag):
+        self.__dict__["tag"] = tag
+```
+
+`UUID.__init__` raises `TypeError` for arguments that would give another value. To be copied or pickled, such a class
+also needs a `__getnewargs__` that returns the arguments, here `(str(self), self.tag)`. As with `uuid.UUID`,
+`self.tag = tag` raises `TypeError`; `object.__setattr__(self, "tag", tag)` works too.
+
+Pickles made by fastuuid 0.14 load in 0.15, but 0.14 did not save a subclass instance's attributes. 0.14 pickles
+of a subclass raise `TypeError` if its `__new__` does not pass its arguments on to `UUID.__new__` exactly as it got
+them (`*args, **kwargs`), unless its own `__getnewargs__` or `__getnewargs_ex__` gave the value, or if its `__new__` or
+`__setstate__` assigns attributes with `self.name = value`. Pickles made by 0.15 load in 0.14, except those of a UUID
+with a known `is_safe`, of a subclass instance with attributes, and of a subclass whose `__getstate__` returns a state
+of its own, unless its `__setstate__` handles that without calling `UUID`'s.
 
 ## Differences from the uuid module
 
 - **Not a subclass of `uuid.UUID`.** `isinstance(u, uuid.UUID)` is `False`, though the two compare equal, as `1`
-  and `1.0` do. Libraries that check for `uuid.UUID`, such as Django's `UUIDField` and SQLAlchemy's `Uuid`, reject
-  it. Convert where needed with `uuid.UUID(int=u.int)`. A type written in Rust cannot subclass a class written in
+  and `1.0` do. Code that checks for `uuid.UUID`, such as Django's model `UUIDField`, rejects it. Convert where
+  needed with `uuid.UUID(int=u.int)`. PyO3, which fastuuid is built on, cannot make a subclass of a class written in
   Python, and `uuid.UUID` keeps its value in a Python `int`, so a subclass would give up most of the speed.
 - Stricter hex strings: any string fastuuid reads, `uuid.UUID` reads as the same UUID, but not the other way
-  round. The only extra fastuuid takes is an upper-case `URN:UUID:` prefix, which RFC 8141 makes equal to the
-  lower-case one. It rejects hyphens anywhere but the standard places (`uuid.UUID` drops hyphens wherever they
+  round. The only extra fastuuid takes is a `urn:uuid:` prefix in upper or mixed case, which RFC 8141 makes equal to
+  the lower-case one. It rejects hyphens anywhere but the standard places (`uuid.UUID` drops hyphens wherever they
   are), `urn:uuid:` combined with braces, `urn:` or `uuid:` alone as a prefix, a brace at one end only or doubled
   braces, and what `uuid.UUID` lets through from `int()`, such as surrounding spaces, a sign, underscores and
   non-ASCII digits. `uuid.UUID` takes these by accident, not by design: it strips the prefixes, braces and
@@ -109,39 +131,51 @@ Pickles made by fastuuid 0.14 load in 0.15. Pickles made by 0.15 load in 0.14, e
 - `uuid6()`, `uuid8()` and `version=` values 6 to 8 work on every supported Python; the `uuid` module has them only
   from Python 3.14.
 - `UUID(int=...)`, `version`, the fields and `uuid1()`'s node also accept objects with `__index__` (numpy
-  integers). The `uuid` module rejects them for `version` and the node, and from Python 3.14 for `int` and the
-  fields too; before 3.14 it stores them as given, so `u.int` is a numpy integer. `is_safe` must be a `SafeUUID`
-  member or value, where `uuid.UUID` stores anything.
+  integers). The `uuid` module raises an error for them, with two exceptions: it keeps a numpy integer given as `int`
+  as it is, so `u.int` is a numpy integer and `u.bytes` fails, and numpy fields can give a wrong value. `is_safe`
+  must be a `SafeUUID` member or value, or it raises `ValueError`, where `uuid.UUID` stores anything.
 - Arguments of the wrong type raise `TypeError`, where the `uuid` module may raise `AttributeError` or
   `AssertionError` (`UUID(123)`, `UUID(bytes=bytearray(16))`) or accept them (`UUID(int=1.0)`).
 - Random values come from the operating system, so `random.seed()` does not make `uuid8()` or the random
   `clock_seq` of `uuid1()` and `uuid6()` repeatable, as it does with the `uuid` module. The `random` module's
-  generator is copied into forked children, which then repeat their parent's values, and it is not meant for
-  values that must be unpredictable.
+  generator is not meant for values that must be unpredictable.
 - `uuid3()` and `uuid5()` take `bytes` names on Python 3.11 too, where `uuid.uuid3()` and `uuid.uuid5()` take only
-  `str` before Python 3.12.
+  `str` before Python 3.12. A namespace that is not a UUID must have a `bytes` of exactly 16 bytes, where the `uuid`
+  module takes any length.
 - `is_safe` is always `SafeUUID.unknown` for UUIDs fastuuid makes. `is_safe` says whether a version 1 UUID is
   known to be unique across processes: `uuid.uuid1()` gets `safe` or `unsafe` from the system's libuuid, which
   coordinates processes on one machine. fastuuid does not use libuuid, so it cannot say; see
   [Uniqueness and order](#uniqueness-and-order).
 - `copy.copy(u)` and `copy.deepcopy(u)` of a `fastuuid.UUID` return `u` itself, where `uuid.UUID` makes a new, equal
   object. A UUID cannot change, so a copy could never differ from the original; `int`, `str` and `tuple` do the same.
+- A subclass that takes other arguments, or changes them, must override `__new__`, where `uuid.UUID` needs only
+  `__init__`: see [Subclasses and pickles](#subclasses-and-pickles).
+- `str()`, `int()`, comparisons and `hash()` read the stored value, not a subclass's overridden `hex`, `int` or
+  `bytes`. `uuid.UUID` reads `int` for the last three, and from Python 3.14 `hex` for `str()`.
+- In a subclass, `super().__getstate__()` returns `None` or the instance's attributes, where `uuid.UUID`'s returns a
+  dict with the value under `"int"`.
 - `__setstate__` only completes a pickle made by fastuuid 0.14 or earlier, or gives a subclass instance its
-  attributes; it cannot change the value of a UUID, which `uuid.UUID.__setstate__` can. Otherwise anyone could
-  change a UUID in place by calling `u.__setstate__(...)`, including one already used as a dict key. A subclass
-  instance's `__slots__` values are restored without calling the subclass's `__setattr__`, since `UUID.__setattr__`
-  refuses every assignment.
-- Not provided: `getnode()` (use `uuid.getnode()`).
+  attributes; it cannot change the value of a UUID, which `uuid.UUID.__setstate__` can. Otherwise anyone could change
+  a UUID in place by calling `u.__setstate__(...)`, including one already used as a dict key. The one exception is a
+  UUID made by exactly the call those old pickles make, `UUID(None, None, None, None, 0, None)`: its value can be set
+  once, before it is first hashed. A subclass instance's `__slots__` values are restored without calling the
+  subclass's `__setattr__`, since `UUID.__setattr__` refuses every assignment.
+- Not provided: `getnode()` (use `uuid.getnode()`) and the command line (`main()`, `python -m uuid`).
 
 ## Threads and free-threaded Python
 
 All functions are safe to call from many threads at once, and a `UUID` can be shared between them. On the
 free-threaded builds (`python3.14t`, `python3.15t`) fastuuid runs without the GIL, so calls on different threads run
 in parallel. The bulk functions fetch random bytes from the OS a chunk of 1024 UUIDs at a time, and respond to Ctrl-C
-between chunks. Asked for more UUIDs than memory holds, they raise `MemoryError`.
+between chunks. With the GIL, a bulk call holds it until it returns, so other threads wait. Asked for more UUIDs than
+memory holds, the bulk functions raise `MemoryError`; for a negative number, or one of 2**64 or more (2**32 on 32-bit
+systems), they raise `OverflowError`.
 
 Random values come from the operating system, so a process forked by `multiprocessing`, gunicorn or celery does not
 repeat its parent's UUIDs.
+
+Subinterpreters are not supported: `import fastuuid` raises `ImportError` in any interpreter but the first to import
+it.
 
 ## Performance
 

@@ -1,0 +1,5 @@
+# PyO3's once-cells detach from the interpreter while they are filled, so a fork by another thread meanwhile leaves the
+# child waiting forever for one: see the comment above IMPORTS in src/lib.rs.
+disallowed-macros = [
+    { path = "pyo3::intern", reason = "filled on first use, which a fork can catch half done: add it to Names" },
+]

@@ -251,6 +251,22 @@ def test_uuid8_random_blocks():
     assert all(u.version == 8 for u in made)
 
 
+UUID8_BLOCKS = {"a": (0xFFFF_FFFF_FFFF, 80), "b": (0xFFF, 64), "c": (0x3FFF_FFFF_FFFF_FFFF, 0)}
+
+
+@pytest.mark.parametrize("given", ["a", "b", "c", "ab", "ac", "bc"])
+def test_uuid8_blocks_left_out_are_random(given):
+    # A block left out gets random bits, even when other blocks are given
+    made = [uuid8(**{name: 0 for name in given}) for _ in range(100)]
+    assert all(u.version == 8 and u.variant == uuid.RFC_4122 for u in made)
+    for name, (mask, shift) in UUID8_BLOCKS.items():
+        values = {u.int >> shift & mask for u in made}
+        if name in given:
+            assert values == {0}, name
+        else:
+            assert len(values) > 1, name
+
+
 # The generators against the standard library. Name-based versions are deterministic, so must match exactly;
 # time-based and random ones are compared field by field, decoded by uuid.UUID.
 
